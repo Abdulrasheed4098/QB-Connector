@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  actions: write   # lets the clean-up step delete old build copies
 
 jobs:
   build:
@@ -79,6 +80,22 @@ jobs:
         with:
           name: test-output
           path: test-output/
+
+      # Keep storage small: for each kind of build copy keep the newest one;
+      # older copies are deleted once they are more than 1 day old.
+      # (Every installer also stays on the Releases page, which is not counted.)
+      - name: Delete old build copies (keep the newest)
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cutoff=$(date -u -d '1 day ago' +%Y-%m-%dT%H:%M:%SZ)
+          gh api "repos/${{ github.repository }}/actions/artifacts?per_page=100" \
+            --jq ".artifacts | group_by(.name) | map(sort_by(.created_at) | reverse | .[1:]) | flatten | .[] | select(.created_at < \"$cutoff\") | .id" |
+          while read -r id; do
+            gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$id" && echo "deleted old copy $id" || true
+          done
 
       - name: Save test results to the ci-output branch
         if: always()
