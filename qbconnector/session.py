@@ -112,10 +112,23 @@ class QBConnection:
         except Exception:
             pass
         self.ticket = None
-        self.rp = None
+        rp, self.rp = self.rp, None
+        del rp
 
     def __exit__(self, *exc):
         self._close()
+        # Release every COM reference in this thread before leaving COM, so QuickBooks sees the
+        # app as fully disconnected (otherwise QuickBooks can hang when you try to close it).
+        try:
+            import gc
+            gc.collect()
+        except Exception:
+            pass
+        try:
+            import pythoncom
+            pythoncom.CoFreeUnusedLibraries()
+        except Exception:
+            pass
         try:
             import pythoncom
             pythoncom.CoUninitialize()

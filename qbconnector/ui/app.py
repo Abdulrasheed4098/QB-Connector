@@ -48,6 +48,8 @@ class App(tk.Tk):
         tk.Label(bar, textvariable=self.status_var, bg="#e9eef6", anchor="w", padx=10, pady=4).pack(
             side="left", fill="x", expand=True)
         self._q = queue.Queue()
+        self._closing = False
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
         if self.settings.get("agent_autopost") and not demo:
             # automatic posting needs a connection: connect on start-up
             self.after(1500, self.connect)
@@ -83,6 +85,7 @@ class App(tk.Tk):
         ttk.Button(right, text="Files…", command=self.manage_files).pack(side="left")
         ttk.Button(right, text="Connect & Load Lists", style="Accent.TButton",
                    command=self.connect).pack(side="left", padx=(8, 0))
+        ttk.Button(right, text="Disconnect", command=self.disconnect).pack(side="left", padx=(6, 0))
         self.conn_var = tk.StringVar(value="● Not connected")
         self.conn_lbl = tk.Label(h, textvariable=self.conn_var, bg=NAVY, fg="#fca5a5",
                                  font=("Segoe UI", 10, "bold"))
@@ -116,6 +119,28 @@ class App(tk.Tk):
             self._set_connected(False)
             self.status("Company changed. Click 'Connect & Load Lists'.")
             self.refresh_lists()
+
+    def disconnect(self):
+        """Let go of QuickBooks so it can be closed. Nothing is sent until you connect again."""
+        if self.busy:
+            self.notify("Please wait", "Still working with QuickBooks. Disconnect when it finishes.")
+            return
+        self.lists = None
+        self._set_connected(False)
+        self.refresh_lists()
+        self.status("Disconnected. QuickBooks can be closed now. "
+                    "Click 'Connect & Load Lists' to work with it again.")
+
+    def on_close(self):
+        """Never quit in the middle of a QuickBooks job: that leaves QuickBooks hanging."""
+        if self.busy:
+            if not self._closing:
+                self._closing = True
+                self.status("Finishing the current QuickBooks job, then closing…")
+            self.after(500, self.on_close)
+            return
+        self.lists = None
+        self.destroy()
 
     def manage_files(self):
         d = tk.Toplevel(self)
