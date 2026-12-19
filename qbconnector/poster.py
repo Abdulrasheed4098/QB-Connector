@@ -129,7 +129,8 @@ def check_bill_delete(qb, record):
     due = Decimal(cur["amount_due"] or "0")
     if due != record["amount"]:
         problems.append(f"Bill is {due:,.2f} in QuickBooks, not {record['amount']:,.2f}")
-    if cur["is_paid"] or cur["linked"] or Decimal(cur["open_amount"] or "0") < due:
+    # OpenAmount is not used: QuickBooks 2015 can report the vendor's whole balance there
+    if cur["is_paid"] or cur["linked"]:
         problems.append("Bill has a payment or credit applied (" + (", ".join(cur["linked"]) or "paid")
                         + "); not deleted")
     if problems:

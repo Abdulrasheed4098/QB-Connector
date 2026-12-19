@@ -314,6 +314,8 @@ def test_bill_delete():
     assert poster.post(qb, rec(), "Test") == "B-9"
     assert "<TxnDelType>Bill</TxnDelType><TxnID>B-9</TxnID>" in qb.sent[-1]
     assert "<IncludeLinkedTxns>true</IncludeLinkedTxns>" in qb.sent[0]
+    qb = FakeQB(open_="91231.00")   # QB 2015: vendor balance reported as OpenAmount, bill still unpaid
+    assert poster.post(qb, rec(), "Test") == "B-9"
     pay = "<LinkedTxn><TxnID>P-1</TxnID><TxnType>BillPaymentCheck</TxnType><RefNumber>2100914</RefNumber></LinkedTxn>"
     for fake, msg in [(FakeQB(vendor="Gulf Butchery"), "not 'Sheikh Store'"), (FakeQB(ref="2009"), "not '2008'"),
                       (FakeQB(due="54000.00", open_="54000.00"), "not 54,199.00"),
