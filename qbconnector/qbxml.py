@@ -228,10 +228,16 @@ def paybill_bank_mod(r):
     return f"<BillPaymentCheckModRq><BillPaymentCheckMod>{body}</BillPaymentCheckMod></BillPaymentCheckModRq>"
 
 
+def bill_delete(r):
+    """Delete a bill (checked first by poster.check_bill_delete)."""
+    return "<TxnDelRq>" + el("TxnDelType", "Bill") + el("TxnID", r["txn_id"]) + "</TxnDelRq>"
+
+
 BUILDERS = {
     "item": item_add, "vendor": vendor_add, "customer": customer_add, "account": account_add,
     "invoice": invoice_add, "bill": bill_add, "cheque": cheque_add, "journal": journal_add, "deposit": deposit_add,
     "transfer": transfer_add, "paybill": paybill_add, "paybill_bank": paybill_bank_mod,
+    "bill_delete": bill_delete,
 }
 
 
@@ -273,6 +279,20 @@ def read_billpay(rs):
         return {"txn_id": txt(n, "TxnID"), "edit_seq": txt(n, "EditSequence"),
                 "vendor": txt(n, "PayeeEntityRef/FullName"), "bank": txt(n, "BankAccountRef/FullName"),
                 "amount": txt(n, "Amount", "0"), "ref": txt(n, "RefNumber"), "date": txt(n, "TxnDate")}
+    return None
+
+
+def bill_for_delete_query(txn_id):
+    """One bill with its linked payments/credits (no IncludeRetElement, so LinkedTxn comes back)."""
+    return "<BillQueryRq>" + el("TxnID", txn_id) + el("IncludeLinkedTxns", True) + "</BillQueryRq>"
+
+
+def read_bill_for_delete(rs):
+    for n in rs.rets:
+        return {"txn_id": txt(n, "TxnID"), "vendor": txt(n, "VendorRef/FullName"), "ref": txt(n, "RefNumber"),
+                "date": txt(n, "TxnDate"), "amount_due": txt(n, "AmountDue", "0"),
+                "open_amount": txt(n, "OpenAmount", "0"), "is_paid": txt(n, "IsPaid").lower() == "true",
+                "linked": [txt(l, "TxnType") + " " + txt(l, "RefNumber") for l in n.findall("LinkedTxn")]}
     return None
 
 
@@ -378,7 +398,9 @@ def read_open_bills(rs):
 
 
 def added_id(rs):
-    """TxnID or ListID of a newly added record."""
+    """TxnID or ListID of a newly added record (for TxnDelRs: the deleted TxnID)."""
+    if rs.tag == "TxnDelRs":
+        return next((n.text or "" for n in rs.rets if n.tag == "TxnID"), "")
     for n in rs.rets:
         return txt(n, "TxnID") or txt(n, "ListID")
     return ""

@@ -17,7 +17,7 @@ Request file:
      "lines": [{"item": "Bank Discount Receivable", "amount": "45250.50"}]}
   ]
 }
-kind: invoice, bill, paybill, paybill_bank, cheque, journal, deposit, transfer, item, vendor, customer, account
+kind: invoice, bill, bill_delete, paybill, paybill_bank, cheque, journal, deposit, transfer, item, vendor, customer, account
 (same fields as the screens; see records.py). Nothing is posted until the user clicks Post.
 
 Bill payment with WHT (QuickBooks "Set Discount"):
@@ -34,6 +34,12 @@ Move a bill payment to another bank account (booked to the wrong bank):
      "from_bank": "UBL Liberty Market Branch", "to_bank": "UBL Bahria Town 4007", "amount": "12000"}
   Only the bank changes; bills paid, amounts, discount, cheque no. and date stay the same.
   Not changed if QuickBooks shows another bank than from_bank, or a different amount.
+
+Delete an unpaid bill (e.g. posted twice by mistake):
+    {"kind": "bill_delete", "txn_id": "4286F7-1797642938", "vendor": "Sigma Distributors Pvt Limited",
+     "ref": "4971", "amount": "20364"}
+  Not deleted if vendor, Ref No or amount differ from QuickBooks, or if any payment, discount or
+  credit is applied to the bill. The result shows the deleted TxnID as quickbooks_id.
 """
 import datetime as _dt
 import json

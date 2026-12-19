@@ -86,6 +86,9 @@ def all_requests():
                                     to_bank="UBL Bahria Town 4007", amount="12000"), None)
     mv["edit_seq"] = "1794352803"
     out.append(("paybill_bank", qbxml.build(mv)))
+    out.append(("bill_delete", qbxml.build(check("bill_delete", dict(txn_id="4286F7-1797642938", vendor="Sigma",
+                                                                     ref="4971", amount="20364"), None))))
+    out.append(("query", qbxml.bill_for_delete_query("4286F7-1797642938")))
     out.append(("query", qbxml.billpay_by_id_query("41F074-1794352803")))
     out.append(("query", qbxml.open_bills_query("Pepsi Co")))
     out.append(("query", qbxml.bills_by_id_query(["1A2B-123", "1A2C-124"])))
@@ -283,10 +286,58 @@ def test_paybill_bank():
     print("paybill_bank ok")
 
 
+def test_bill_delete():
+    """Delete an unpaid bill: vendor, ref and amount checked; refused if anything is applied."""
+    from qbconnector import poster
+
+    class FakeQB:
+        def __init__(self, vendor="Sheikh Store", ref="2008", due="54199.00", open_="54199.00",
+                     paid="false", linked=""):
+            self.v, self.ref, self.due, self.open, self.paid, self.linked, self.sent = \
+                vendor, ref, due, open_, paid, linked, []
+
+        def send(self, xml):
+            self.sent.append(xml)
+            if "BillQueryRq" in xml:
+                return ('<?xml version="1.0" ?><QBXML><QBXMLMsgsRs><BillQueryRs statusCode="0" '
+                        'statusSeverity="Info" statusMessage="Status OK"><BillRet><TxnID>B-9</TxnID>'
+                        f'<VendorRef><FullName>{self.v}</FullName></VendorRef><TxnDate>2026-11-24</TxnDate>'
+                        f'<RefNumber>{self.ref}</RefNumber><AmountDue>{self.due}</AmountDue>'
+                        f'<OpenAmount>{self.open}</OpenAmount><IsPaid>{self.paid}</IsPaid>{self.linked}'
+                        '</BillRet></BillQueryRs></QBXMLMsgsRs></QBXML>')
+            return ('<?xml version="1.0" ?><QBXML><QBXMLMsgsRs><TxnDelRs statusCode="0" statusSeverity="Info" '
+                    'statusMessage="Status OK"><TxnDelType>Bill</TxnDelType><TxnID>B-9</TxnID>'
+                    '<TimeDeleted>2026-12-19T07:00:00</TimeDeleted></TxnDelRs></QBXMLMsgsRs></QBXML>')
+
+    rec = lambda: check("bill_delete", dict(txn_id="B-9", vendor="Sheikh Store", ref="2008", amount="54,199"), None)
+    qb = FakeQB()
+    assert poster.post(qb, rec(), "Test") == "B-9"
+    assert "<TxnDelType>Bill</TxnDelType><TxnID>B-9</TxnID>" in qb.sent[-1]
+    assert "<IncludeLinkedTxns>true</IncludeLinkedTxns>" in qb.sent[0]
+    pay = "<LinkedTxn><TxnID>P-1</TxnID><TxnType>BillPaymentCheck</TxnType><RefNumber>2100914</RefNumber></LinkedTxn>"
+    for fake, msg in [(FakeQB(vendor="Gulf Butchery"), "not 'Sheikh Store'"), (FakeQB(ref="2009"), "not '2008'"),
+                      (FakeQB(due="54000.00", open_="54000.00"), "not 54,199.00"),
+                      (FakeQB(linked=pay, open_="0.00"), "BillPaymentCheck 2100914"),
+                      (FakeQB(paid="true", open_="0.00"), "payment or credit applied")]:
+        try:
+            poster.post(fake, rec(), "Test")
+            raise AssertionError("should have been refused: " + msg)
+        except qbxml.QBError as e:
+            assert msg in e.message, e.message
+        assert not any("TxnDelRq" in s for s in fake.sent)
+    try:
+        check("bill_delete", dict(txn_id="", vendor="", amount=""), None)
+        raise AssertionError("should fail")
+    except Exception as e:
+        assert "TxnID" in str(e) and "Vendor" in str(e) and "amount" in str(e).lower()
+    print("bill_delete ok")
+
+
 if __name__ == "__main__":
     test_schema()
     test_lists_and_checks()
     test_errors_and_ids()
     test_paybill_discount()
     test_paybill_bank()
+    test_bill_delete()
     print("ALL OK")

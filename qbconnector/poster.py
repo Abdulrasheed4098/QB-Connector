@@ -111,6 +111,32 @@ def check_paybill_bank(qb, record):
     return record
 
 
+def check_bill_delete(qb, record):
+    """Before deleting a bill: it must exist, belong to the vendor, have the same Ref No and amount,
+    and have nothing applied to it (no payment, discount or credit)."""
+    req = qbxml.bill_for_delete_query(record["txn_id"])
+    rs = qbxml.parse_response(qb.send(qbxml.envelope(req)))[0]
+    if not rs.ok:
+        raise qbxml.QBError(rs.code, rs.message, req)
+    cur = qbxml.read_bill_for_delete(rs)
+    if cur is None:
+        raise qbxml.QBError("-", f"Bill {record['txn_id']} not found in QuickBooks (already deleted?)")
+    problems = []
+    if cur["vendor"].strip().lower() != record["vendor"].strip().lower():
+        problems.append(f"Bill is for '{cur['vendor']}' in QuickBooks, not '{record['vendor']}'")
+    if record.get("ref") and cur["ref"].strip().lower() != record["ref"].strip().lower():
+        problems.append(f"Bill Ref No is '{cur['ref']}' in QuickBooks, not '{record['ref']}'")
+    due = Decimal(cur["amount_due"] or "0")
+    if due != record["amount"]:
+        problems.append(f"Bill is {due:,.2f} in QuickBooks, not {record['amount']:,.2f}")
+    if cur["is_paid"] or cur["linked"] or Decimal(cur["open_amount"] or "0") < due:
+        problems.append("Bill has a payment or credit applied (" + (", ".join(cur["linked"]) or "paid")
+                        + "); not deleted")
+    if problems:
+        raise qbxml.QBError("-", "\n".join(problems))
+    return record
+
+
 def post(qb, record, company="", source="Screen"):
     """Send one checked record to QuickBooks. Returns the new TxnID/ListID.
     Raises QBError (rejected by QuickBooks) or QBConnectError (connection problem).
@@ -127,13 +153,16 @@ def post(qb, record, company="", source="Screen"):
                 check_bill_amounts(qb, record)
         elif record["kind"] == "paybill_bank":
             check_paybill_bank(qb, record)
+        elif record["kind"] == "bill_delete":
+            check_bill_delete(qb, record)
         req = qbxml.envelope(qbxml.build(record))
         answer = qb.send(req)
         rs = qbxml.parse_response(answer)[0]
         if not rs.ok:
             raise qbxml.QBError(rs.code, rs.message, req, answer)
         new_id = qbxml.added_id(rs)
-        storage.log(company, label, name, party, date, amount, "Added", new_id,
+        storage.log(company, label, name, party, date, amount,
+                    "Deleted" if record["kind"] == "bill_delete" else "Added", new_id,
                     rs.message if rs.severity == "Warn" else "", source)
         return new_id
     except qbxml.QBError as e:
