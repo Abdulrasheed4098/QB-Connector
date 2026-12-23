@@ -342,7 +342,10 @@ class AgentTab(ImportTab):
         with the problems is written to Results for Claude to fix."""
         if self.answer_queries():
             return
-        if not self.auto_var.get() or self.app.busy or self.app.lists is None:
+        if self.app.busy or self.app.lists is None:
+            return
+        if not self.auto_var.get():
+            self.switch_next()                  # questions only
             return
         for r in self.requests:
             if r.error or r.queries is not None or getattr(r, "auto_tried", False):
@@ -367,7 +370,8 @@ class AgentTab(ImportTab):
         try:
             if not self.app.busy:
                 self.scan(quiet=True)
-                self.switch_next()
+                if self.switch_var.get():
+                    self.auto_post_next()       # finish this company's requests, then switch
         finally:
             self.after(self.POLL_MS, self._poll)
 
