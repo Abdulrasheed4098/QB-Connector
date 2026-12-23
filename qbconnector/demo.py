@@ -6,7 +6,9 @@ class FakeQB:
     """Answers like QuickBooks would, from a small built-in sample company."""
     file_name = r"D:\Test\Arcadian Test.qbw"
 
-    def __init__(self, reject=None):
+    def __init__(self, reject=None, path=""):
+        self.file_name = path or FakeQB.file_name
+        self.company = "AVERTICAL" if "DEMO2" in self.file_name else "Arcadian Cafe"
         self.sent = []
         self.counter = 100
         self.reject = reject or {}     # {"BillAdd": "message"}
@@ -35,7 +37,7 @@ class FakeQB:
         if tag == "HostQuery":
             return f"<HostQueryRs {ok}><HostRet><ProductName>Fake QB</ProductName></HostRet></HostQueryRs>"
         if tag == "CompanyQuery":
-            return f"<CompanyQueryRs {ok}><CompanyRet><CompanyName>Arcadian Cafe</CompanyName></CompanyRet></CompanyQueryRs>"
+            return f"<CompanyQueryRs {ok}><CompanyRet><CompanyName>{self.company}</CompanyName></CompanyRet></CompanyQueryRs>"
         if tag == "AccountQuery":
             accts = [("MCB Gulberg", "Bank"), ("Petty Cash", "Bank"), ("Sales", "Income"),
                      ("Accounts Payable", "AccountsPayable"), ("Freight", "Expense"),

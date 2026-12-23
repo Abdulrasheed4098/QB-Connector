@@ -377,6 +377,111 @@ def test_bill_item():
     print("bill_item ok")
 
 
+
+def test_receive_payment():
+    """Customer payment applied to the right open invoice; wrong or paid invoices are refused."""
+    from qbconnector import poster
+
+    class FakeQB:
+        def __init__(self, bal="1081336.00", cust="United Bank Limited", n=1):
+            self.bal, self.cust, self.n, self.sent = bal, cust, n, []
+
+        def send(self, xml):
+            self.sent.append(xml)
+            head = '<?xml version="1.0" ?><QBXML><QBXMLMsgsRs>'
+            ok = 'statusCode="0" statusSeverity="Info" statusMessage="Status OK"'
+            if "ReceivePaymentAddRq" in xml:
+                return (head + f'<ReceivePaymentAddRs {ok}><ReceivePaymentRet><TxnID>RP-1</TxnID></ReceivePaymentRet>'
+                        '</ReceivePaymentAddRs></QBXMLMsgsRs></QBXML>')
+            inv = (f'<InvoiceRet><TxnID>I-1</TxnID><CustomerRef><FullName>{self.cust}</FullName></CustomerRef>'
+                   '<ARAccountRef><FullName>Accounts Receivable</FullName></ARAccountRef><RefNumber>2026-11-10</RefNumber>'
+                   f'<BalanceRemaining>{self.bal}</BalanceRemaining></InvoiceRet>')
+            return head + f'<InvoiceQueryRs {ok}>' + inv * self.n + '</InvoiceQueryRs></QBXMLMsgsRs></QBXML>'
+
+    rec = lambda: check("receive_payment", dict(customer="United Bank Limited", date="22/12/2026",
+                                                account="Standard Chartered", memo="Nov & Dec",
+                                                invoices=[dict(ref="2026-11-10", amount="1,081,336")]), None)
+    qb = FakeQB()
+    assert poster.post(qb, rec(), "Test") == "RP-1"
+    assert ("<ReceivePaymentAdd><CustomerRef><FullName>United Bank Limited</FullName></CustomerRef>"
+            "<ARAccountRef><FullName>Accounts Receivable</FullName></ARAccountRef><TxnDate>2026-12-22</TxnDate>"
+            "<TotalAmount>1081336.00</TotalAmount><Memo>Nov &amp; Dec</Memo>"
+            "<DepositToAccountRef><FullName>Standard Chartered</FullName></DepositToAccountRef>"
+            "<AppliedToTxnAdd><TxnID>I-1</TxnID><PaymentAmount>1081336.00</PaymentAmount></AppliedToTxnAdd>"
+            "</ReceivePaymentAdd>") in qb.sent[-1], qb.sent[-1]
+    for fake, msg in [(FakeQB(bal="0.00"), "has 0.00 open"), (FakeQB(cust="MCB"), "not found"), (FakeQB(n=2), "2 invoices")]:
+        try:
+            poster.post(fake, rec(), "Test")
+            raise AssertionError("should have been refused: " + msg)
+        except qbxml.QBError as e:
+            assert msg in e.message, e.message
+        assert len(fake.sent) == 1
+
+    # bank paid less than the invoice: the invoice is corrected first, then received in full
+    class FixQB:
+        def __init__(self, total="1081336.00", bal=None, lines=((("L1"), "Bank Discount Receivable", "1081336.00"),),
+                     applied="0", pay_ok=True, mod_total=None):
+            self.total, self.bal, self.lines, self.applied = total, bal or total, lines, applied
+            self.pay_ok, self.mod_total, self.sent = pay_ok, mod_total, []
+
+        def send(self, xml):
+            self.sent.append(xml)
+            ok = 'statusCode="0" statusSeverity="Info" statusMessage="Status OK"'
+            if "ReceivePaymentAddRq" in xml:
+                rs = (f'<ReceivePaymentAddRs {ok}><ReceivePaymentRet><TxnID>RP-2</TxnID></ReceivePaymentRet></ReceivePaymentAddRs>'
+                      if self.pay_ok else '<ReceivePaymentAddRs statusCode="3180" statusSeverity="Error" statusMessage="locked"/>')
+            else:
+                tag = "InvoiceModRs" if "InvoiceModRq" in xml else "InvoiceQueryRs"
+                if tag == "InvoiceModRs":
+                    self.total = self.bal = self.mod_total or "1080000.00"
+                rs = (f'<{tag} {ok}><InvoiceRet><TxnID>I-1</TxnID><EditSequence>77</EditSequence><CustomerRef><FullName>United '
+                      'Bank Limited</FullName></CustomerRef><ARAccountRef><FullName>AR</FullName></ARAccountRef><RefNumber>'
+                      f'2026-11-10</RefNumber><Subtotal>{self.total}</Subtotal><SalesTaxTotal>0.00</SalesTaxTotal><AppliedAmount>'
+                      f'{self.applied}</AppliedAmount><BalanceRemaining>{self.bal}</BalanceRemaining>'
+                      + "".join(f"<InvoiceLineRet><TxnLineID>{i}</TxnLineID><ItemRef><FullName>{n}</FullName></ItemRef><Quantity>1"
+                                f"</Quantity><Amount>{a}</Amount></InvoiceLineRet>" for i, n, a in self.lines)
+                      + f'</InvoiceRet></{tag}>')
+            return '<?xml version="1.0" ?><QBXML><QBXMLMsgsRs>' + rs + '</QBXMLMsgsRs></QBXML>'
+
+    def fix(**k):
+        return check("receive_payment", dict(customer="United Bank Limited", date="22/12/2026", account="Standard Chartered",
+                                             invoices=[dict(ref="2026-11-10", amount="1080000", invoice_amount="1081336", **k)]), None)
+    qb, r = FixQB(), fix()
+    assert poster.post(qb, r, "Test") == "RP-2" and len(qb.sent) == 3
+    assert ("<InvoiceMod><TxnID>I-1</TxnID><EditSequence>77</EditSequence><InvoiceLineMod><TxnLineID>L1</TxnLineID>"
+            "<Quantity>1</Quantity><Amount>1080000.00</Amount></InvoiceLineMod></InvoiceMod>") in qb.sent[1], qb.sent[1]
+    assert "<TotalAmount>1080000.00</TotalAmount>" in qb.sent[2] and r["corrected"]
+    qb = FixQB(total="1080000.00")          # sent again after the correction: only the payment
+    assert poster.post(qb, fix(), "Test") == "RP-2" and len(qb.sent) == 2
+    two = (("L1", "A", "1000000.00"), ("L2", "B", "81336.00"))
+    qb = FixQB(lines=two)
+    poster.post(qb, fix(item="b"), "Test")
+    assert "<TxnLineID>L1</TxnLineID></InvoiceLineMod>" in qb.sent[1] and "<Amount>80000.00</Amount>" in qb.sent[1]
+    for fake, k, msg, sent in [(FixQB(lines=two), {}, "2 matching lines", 1), (FixQB(total="999.00"), {}, "is 999.00 in QuickBooks", 1),
+                               (FixQB(bal="500.00", applied="-1080836.00"), {}, "already has a payment", 1),
+                               (FixQB(mod_total="5.00"), {}, "does not show", 2), (FixQB(pay_ok=False), {}, "already changed", 3)]:
+        try:
+            poster.post(fake, fix(**k), "Test")
+            raise AssertionError("should have been refused: " + msg)
+        except qbxml.QBError as e:
+            assert msg in e.message, e.message
+        assert len(fake.sent) == sent, (msg, len(fake.sent))
+    print("receive_payment ok")
+
+
+def test_companies():
+    """Company files are learned at connect; an unknown or double company is never guessed."""
+    from qbconnector import storage
+    s = {"company_files": [{"label": "Arc", "path": "/q/arc.qbw"}]}
+    assert storage.remember_company(s, "Arcadian Cafe", "/q/arc.qbw") and len(s["company_files"]) == 1
+    assert not storage.remember_company(s, "Arcadian Cafe", "/q/arc.qbw")
+    assert storage.remember_company(s, "AVERTICAL", "/q/av.qbw")
+    assert storage.company_index(s, "avertical ") == 1 and storage.company_index(s, "Other") == -1
+    storage.remember_company(s, "AVERTICAL", "/q/copy.qbw")
+    assert storage.company_index(s, "AVERTICAL") == -1
+    print("companies ok")
+
+
 if __name__ == "__main__":
     test_schema()
     test_lists_and_checks()
@@ -385,4 +490,6 @@ if __name__ == "__main__":
     test_paybill_bank()
     test_bill_delete()
     test_bill_item()
+    test_receive_payment()
+    test_companies()
     print("ALL OK")

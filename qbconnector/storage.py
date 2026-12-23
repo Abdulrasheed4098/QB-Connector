@@ -17,6 +17,7 @@ CURRENT_FILE = "Currently open file in QuickBooks"
 DEFAULT_SETTINGS = {
     "company_files": [],        # [{"label": "Arcadian Cafe", "path": "D:\\...qbw"}]
     "last_company": CURRENT_FILE,
+    "auto_switch": False,       # open the company a request is for (QuickBooks window must be closed)
 }
 
 
@@ -31,6 +32,30 @@ def load_settings():
         return {**DEFAULT_SETTINGS, **s}
     except Exception:
         return dict(DEFAULT_SETTINGS)
+
+
+def remember_company(s, company, path):
+    """Note which file belongs to which company (learned at each connect). True if it changed."""
+    if not company or not path:
+        return False
+    norm = lambda p: os.path.normcase(os.path.normpath(p))
+    files = [dict(f) for f in s.get("company_files") or []]
+    hit = next((f for f in files if norm(f.get("path", "")) == norm(path)), None)
+    if hit is None:
+        files.append({"label": company, "path": path, "company": company})
+    elif hit.get("company") != company:
+        hit["company"] = company
+    else:
+        return False
+    s["company_files"] = files
+    return True
+
+
+def company_index(s, company):
+    """Position of the saved file of this company, or -1 (needs one connect to learn the name)."""
+    want = company.strip().lower()
+    hits = [i for i, f in enumerate(s.get("company_files") or []) if f.get("company", "").strip().lower() == want]
+    return hits[0] if len(hits) == 1 else -1
 
 
 def save_settings(s):

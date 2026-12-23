@@ -1,5 +1,6 @@
 """Excel Import tab and Log tab."""
 import os
+import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
@@ -217,6 +218,10 @@ class AgentTab(ImportTab):
         self.auto_var = tk.BooleanVar(value=bool(app.settings.get("agent_autopost")))
         ttk.Checkbutton(bar, variable=self.auto_var, command=self._auto_changed,
                         text="Post agent requests automatically (no click needed)").pack(side="right")
+        self.switch_var = tk.BooleanVar(value=bool(app.settings.get("auto_switch")))
+        self._switch_wait = 0
+        ttk.Checkbutton(bar, variable=self.switch_var, command=self._switch_changed,
+                        text="Switch company automatically (QuickBooks closed)").pack(side="right", padx=10)
 
         pan = ttk.PanedWindow(self, orient="vertical")
         pan.pack(fill="both", expand=True, padx=14, pady=8)
@@ -278,11 +283,45 @@ class AgentTab(ImportTab):
             self.app.status("Automatic posting is ON: requests from Claude are posted as soon as they arrive.")
             self.auto_post_next()
 
+    def _switch_changed(self):
+        self.app.settings["auto_switch"] = self.switch_var.get()
+        storage.save_settings(self.app.settings)
+        self._switch_wait = 0
+        if self.switch_var.get():
+            for r in self.requests:
+                r.auto_tried = False        # may have been refused only because of the company
+            self.app.select_connected_file()
+            self.app.status("Company switching is ON: keep the QuickBooks window closed, so both files can be opened.")
+            self.auto_post_next()
+
+    def switch_next(self):
+        """Open the company of the first waiting request that belongs to the other one."""
+        if not self.switch_var.get() or self.app.busy or self.app.lists is None or time.time() < self._switch_wait:
+            return      # not connected = the user has let go of QuickBooks
+        for r in self.requests:
+            want = agent.other_company(r, self.app.lists)
+            if not want or (r.queries is None and not self.auto_var.get()):
+                continue
+            if getattr(r, "auto_tried", False) or getattr(r, "answered", False):
+                continue        # already handled once in its own company; do not go back and forth
+
+            def done(err, want=want):
+                if err:
+                    self._switch_wait = time.time() + 120      # QuickBooks may be in use: try again later
+                    self.app.status(f"Could not switch to {want}: {err.splitlines()[0]}  Trying again in 2 minutes.")
+                else:
+                    self.app.status(f"Switched to {want}.")
+
+            self.app.switch_company(want, done)
+            return
+
     def answer_queries(self):
         """Read-only question requests (open bills, balances...) are answered without asking."""
         if self.app.busy or self.app.lists is None:
             return False
         for r in self.requests:
+            if self.switch_var.get() and agent.other_company(r, self.app.lists):
+                continue        # answered after switching to its company
             if r.queries and not r.error and not getattr(r, "answered", False):
                 r.answered = True
                 company = self.app.lists.company
@@ -308,6 +347,8 @@ class AgentTab(ImportTab):
         for r in self.requests:
             if r.error or r.queries is not None or getattr(r, "auto_tried", False):
                 continue
+            if self.switch_var.get() and agent.other_company(r, self.app.lists):
+                continue        # posted after switching to its company
             r.auto_tried = True
             batches = r.build(self.app.lists)
             bad = [b for b in batches if b.status != "Ready"]
@@ -320,11 +361,13 @@ class AgentTab(ImportTab):
             self.redraw()
             self._post(r, batches, auto=True)
             return
+        self.switch_next()
 
     def _poll(self):
         try:
             if not self.app.busy:
                 self.scan(quiet=True)
+                self.switch_next()
         finally:
             self.after(self.POLL_MS, self._poll)
 

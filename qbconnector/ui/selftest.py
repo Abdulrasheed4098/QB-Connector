@@ -115,6 +115,67 @@ def run():
         assert qa["open_bills"]["count"] == 2 and qa["open_bills"]["rows"][0]["ref"] == "INV-9", qa
         assert "error" in qa["sneaky"] and "qbxml_answer" in qa["vendors"], qa
         note("agent questions ok")
+        # two companies: requests for the other company switch the file, and nothing goes back and forth
+        app.settings["company_files"] = [
+            {"label": "A", "path": app.lists.file_path, "company": "Arcadian Cafe"},
+            {"label": "V", "path": r"D:\Test\DEMO2.qbw", "company": "AVERTICAL"}]
+        app._fill_company_list()
+
+        def two(n):
+            rec = {"kind": "invoice", "customer": "MCB Bank", "date": "03/11/2026", "ref": f"SW-{n}",
+                   "cls": "Store 1", "lines": [{"item": "Bank Discount Receivable", "amount": "10"}]}
+            for co in ("Arcadian Cafe", "AVERTICAL"):
+                with open(os.path.join(agent_dir, "Inbox", f"sw{n}-{co[:2]}.json"), "w") as f:
+                    json.dump({"request_id": f"sw{n}-{co}", "title": "sw", "company": co, "records": [rec]}, f)
+            with open(os.path.join(agent_dir, "Inbox", f"sw{n}-q.json"), "w") as f:
+                json.dump({"request_id": f"sw{n}-q", "company": "AVERTICAL", "queries": ["open_bills"]}, f)
+
+        ag.auto_var.set(True)
+        ag._auto_changed()
+        ag.switch_var.set(True)
+        ag._switch_changed()
+        two(1)
+        t0 = time.time()
+        while time.time() - t0 < 40 and not all(os.path.exists(os.path.join(agent_dir, "Results", f"sw1-{x}.result.json"))
+                                                for x in ("Ar", "AV", "q")):
+            app.update()
+            time.sleep(0.02)
+        wait()
+        for x, co in (("Ar", "Arcadian Cafe"), ("AV", "AVERTICAL"), ("q", "AVERTICAL")):
+            r = json.load(open(os.path.join(agent_dir, "Results", f"sw1-{x}.result.json")))
+            assert r["company"] == co and r.get("added", 1) == 1, r
+        assert app.lists.company == "AVERTICAL"
+        # the other file cannot be opened: stay connected, keep the request, no pop-up
+        from ..session import QBConnectError
+        real_open = app.open_qb
+
+        def closed(path=None):
+            if path and "DEMO2" not in path:
+                raise QBConnectError("Opening the company file", 0x80040416, "other file open")
+            return real_open(path)
+
+        app.open_qb = closed
+        two(2)
+        t0 = time.time()
+        while time.time() - t0 < 12:
+            app.update()
+            time.sleep(0.02)
+        wait()
+        assert app.lists.company == "AVERTICAL" and os.path.exists(os.path.join(agent_dir, "Inbox", "sw2-Ar.json"))
+        assert os.path.exists(os.path.join(agent_dir, "Results", "sw2-AV.result.json"))
+        app.open_qb = real_open
+        ag._switch_wait = 0
+        t0 = time.time()
+        while time.time() - t0 < 30 and not os.path.exists(os.path.join(agent_dir, "Results", "sw2-Ar.result.json")):
+            app.update()
+            time.sleep(0.02)
+        wait()
+        assert json.load(open(os.path.join(agent_dir, "Results", "sw2-Ar.result.json")))["company"] == "Arcadian Cafe"
+        ag.auto_var.set(False)
+        ag._auto_changed()
+        ag.switch_var.set(False)
+        ag._switch_changed()
+        note("company switching ok")
         # remove the agent's invoice from the count below
         with open(storage.LOG_FILE, encoding="utf-8-sig") as f:
             lines = f.read().splitlines()

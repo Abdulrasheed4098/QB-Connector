@@ -248,11 +248,52 @@ def bill_item_mod(r):
             + lines + "</BillMod></BillModRq>")
 
 
+
+def receive_payment_add(r):
+    """Customer payment against invoices (txn_id and ar_account come from poster.check_receive_payment)."""
+    applied = "".join("<AppliedToTxnAdd>" + el("TxnID", i["txn_id"]) + amt("PaymentAmount", i["amount"])
+                      + "</AppliedToTxnAdd>" for i in r["invoices"])
+    body = (ref("CustomerRef", r["customer"]) + ref("ARAccountRef", r.get("ar_account"))
+            + el("TxnDate", r["date"]) + el("RefNumber", r.get("ref")) + amt("TotalAmount", r["total"])
+            + el("Memo", r.get("memo")) + ref("DepositToAccountRef", r["account"]) + applied)
+    return _add("ReceivePaymentAdd", body)
+
+
+def invoices_by_ref_query(refs):
+    return ("<InvoiceQueryRq>" + "".join(el("RefNumber", x) for x in refs)
+            + "<IncludeLineItems>true</IncludeLineItems></InvoiceQueryRq>")
+
+
+def read_invoices(rs):
+    return [{"txn_id": txt(n, "TxnID"), "ref": txt(n, "RefNumber"), "customer": txt(n, "CustomerRef/FullName"),
+             "ar_account": txt(n, "ARAccountRef/FullName"), "balance": txt(n, "BalanceRemaining", "0"),
+             "edit_seq": txt(n, "EditSequence"), "subtotal": txt(n, "Subtotal", "0"),
+             "tax": txt(n, "SalesTaxTotal", "0"), "applied": txt(n, "AppliedAmount", "0"),
+             "groups": n.find("InvoiceLineGroupRet") is not None,
+             "lines": [{"line_id": txt(l, "TxnLineID"), "item": txt(l, "ItemRef/FullName"),
+                        "qty": txt(l, "Quantity"), "amount": txt(l, "Amount")}
+                       for l in n.findall("InvoiceLineRet")]}
+            for n in rs.rets if n.tag == "InvoiceRet"]
+
+
+def invoice_amount_mod(inv, line_id, amount):
+    """Change the amount of one invoice line. All lines are sent: QuickBooks deletes lines left out."""
+    lines = ""
+    for l in inv["lines"]:
+        body = el("TxnLineID", l["line_id"])
+        if l["line_id"] == line_id:
+            body += el("Quantity", l["qty"]) + amt("Amount", amount)
+        lines += f"<InvoiceLineMod>{body}</InvoiceLineMod>"
+    return ("<InvoiceModRq><InvoiceMod>" + el("TxnID", inv["txn_id"]) + el("EditSequence", inv["edit_seq"])
+            + lines + "</InvoiceMod></InvoiceModRq>")
+
+
 BUILDERS = {
     "item": item_add, "vendor": vendor_add, "customer": customer_add, "account": account_add,
     "invoice": invoice_add, "bill": bill_add, "cheque": cheque_add, "journal": journal_add, "deposit": deposit_add,
     "transfer": transfer_add, "paybill": paybill_add, "paybill_bank": paybill_bank_mod,
     "bill_delete": bill_delete, "bill_item": bill_item_mod,
+    "receive_payment": receive_payment_add,
 }
 
 

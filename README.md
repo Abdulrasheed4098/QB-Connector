@@ -13,6 +13,7 @@ through the official QuickBooks SDK. You don't need to type entries into QuickBo
 | Accounts (all types, sub-accounts, opening balance) | Journal Entry (checks debits = credits) |
 | | Make Deposit |
 | | Transfer Funds |
+| | Receive Payment (Agent Inbox): against open invoices; can first correct the invoice to the amount the bank paid |
 
 Plus **Excel bulk import** for all of the above (template included), and a **posting log**.
 
@@ -50,6 +51,15 @@ The app shows it in the **Agent Inbox** tab with every entry checked. Click **Po
 Nothing reaches QuickBooks without your click. Results go to `Results\` so Claude can confirm what was posted.
 On every Connect, the app also saves `lists - <company>.json` there, so Claude uses your exact names.
 The Claude desktop app needs that folder connected. See `HOW_TO.txt` in the folder for the file format.
+
+### Both companies without switching by hand
+QuickBooks lets other programs use one company file at a time. To let the app change files itself:
+1. In each company, logged in as Admin in single-user mode: Edit > Preferences > Integrated Applications >
+   Company Preferences > *Arcadian QB Connector* > Properties > tick **Allow this application to login
+   automatically**.
+2. Connect once to each company, so the app learns which file belongs to it.
+3. Agent Inbox > tick **Switch company automatically**, then close the QuickBooks window on this PC.
+While QuickBooks is open on a company, only that company works; other requests wait and are tried every 2 minutes.
 
 ## Data
 `%APPDATA%\ArcadianQBConnector\`: `settings.json`, `posting_log.csv`, and `errors\` (the exact

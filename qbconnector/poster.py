@@ -170,6 +170,77 @@ def check_bill_item(qb, record):
     return record
 
 
+
+def _amount_line(inv, line, problems):
+    """The one invoice line whose amount is corrected to what the bank paid, and its new amount."""
+    name = f"Invoice '{line['ref']}'"
+    total = Decimal(inv["subtotal"] or "0")
+    if line["invoice_amount"] != total:
+        problems.append(f"{name} is {total:,.2f} in QuickBooks, not {line['invoice_amount']:,.2f}")
+    elif Decimal(inv["balance"] or "0") != total or Decimal(inv["applied"] or "0"):
+        problems.append(f"{name} already has a payment or credit applied; its amount was not changed")
+    elif inv["groups"] or Decimal(inv["tax"] or "0"):
+        problems.append(f"{name} has a group item or sales tax; change it in QuickBooks")
+    else:
+        hits = [l for l in inv["lines"] if Decimal(l["amount"] or "0")
+                and (not line["item"] or l["item"].strip().lower() == line["item"].strip().lower())]
+        if len(hits) != 1:
+            problems.append(f"{name} has {len(hits)} matching lines with an amount; give the item of the one to change")
+        else:
+            new = Decimal(hits[0]["amount"]) + line["amount"] - total
+            if new > 0:
+                return hits[0]["line_id"], new
+            problems.append(f"{name}: the line would become {new:,.2f}; not changed")
+    return None
+
+
+def check_receive_payment(qb, record):
+    """Before receiving: every invoice must exist once for this customer and have enough balance.
+    Everything is checked first; only then are invoice amounts corrected (when invoice_amount is given)."""
+    req = qbxml.invoices_by_ref_query([i["ref"] for i in record["invoices"]])
+    rs = qbxml.parse_response(qb.send(qbxml.envelope(req)))[0]
+    if not rs.ok:
+        raise qbxml.QBError(rs.code, rs.message, req)
+    same = lambda a, b: a.strip().lower() == b.strip().lower()
+    found = [q for q in qbxml.read_invoices(rs) if same(q["customer"], record["customer"])]
+    problems, ar, fixes = [], set(), []
+    for i in record["invoices"]:
+        hits = [q for q in found if same(q["ref"], i["ref"])]
+        if len(hits) != 1:
+            problems.append(f"Invoice '{i['ref']}' of '{record['customer']}': "
+                            + ("not found" if not hits else f"{len(hits)} invoices with this number"))
+            continue
+        inv = hits[0]
+        bal = Decimal(inv["balance"] or "0")
+        if i.get("invoice_amount") is not None and i["amount"] != bal:
+            fix = _amount_line(inv, i, problems)
+            if fix:
+                fixes.append((i, inv) + fix)
+        elif i["amount"] > bal:
+            problems.append(f"Invoice '{i['ref']}' has {bal:,.2f} open, but {i['amount']:,.2f} was received")
+        i["txn_id"] = inv["txn_id"]
+        ar.add(inv["ar_account"])
+    if len(ar) > 1:
+        problems.append("The invoices are in different receivable accounts; receive them separately")
+    if problems:
+        raise qbxml.QBError("-", "\n".join(problems))
+    record["corrected"] = []
+    for i, inv, line_id, new in fixes:
+        req = qbxml.invoice_amount_mod(inv, line_id, new)
+        rs = qbxml.parse_response(qb.send(qbxml.envelope(req)))[0]
+        done = "".join(f" ({x} was already corrected.)" for x in record["corrected"])
+        if not rs.ok:
+            raise qbxml.QBError(rs.code, f"Invoice '{i['ref']}' could not be corrected: {rs.message}; "
+                                         f"payment not entered.{done}", req)
+        now = qbxml.read_invoices(rs)
+        if not now or Decimal(now[0]["subtotal"] or "0") != i["amount"] or Decimal(now[0]["balance"] or "0") != i["amount"]:
+            raise qbxml.QBError("-", f"Invoice '{i['ref']}' was changed but does not show {i['amount']:,.2f}; payment "
+                                     f"not entered. Check the invoice in QuickBooks.{done}", req)
+        record["corrected"].append(f"invoice {i['ref']} from {i['invoice_amount']:,.2f} to {i['amount']:,.2f}")
+    record["ar_account"] = ar.pop()
+    return record
+
+
 def confirm_bill_item(rs, record):
     """After the change: QuickBooks must return the same bill amount and paid status."""
     new = qbxml.read_bill_lines(rs)
@@ -198,17 +269,22 @@ def post(qb, record, company="", source="Screen"):
             check_bill_delete(qb, record)
         elif record["kind"] == "bill_item":
             check_bill_item(qb, record)
+        elif record["kind"] == "receive_payment":
+            check_receive_payment(qb, record)
         req = qbxml.envelope(qbxml.build(record))
         answer = qb.send(req)
         rs = qbxml.parse_response(answer)[0]
         if not rs.ok:
-            raise qbxml.QBError(rs.code, rs.message, req, answer)
+            raise qbxml.QBError(rs.code, rs.message + (
+                f" (payment not entered, but QuickBooks was already changed: {', '.join(record['corrected'])})"
+                if record.get("corrected") else ""), req, answer)
         if record["kind"] == "bill_item":
             confirm_bill_item(rs, record)
         new_id = qbxml.added_id(rs)
         storage.log(company, label, name, party, date, amount,
                     {"bill_delete": "Deleted", "bill_item": "Changed"}.get(record["kind"], "Added"), new_id,
-                    rs.message if rs.severity == "Warn" else "", source)
+                    "; ".join((["Corrected " + ", ".join(record["corrected"])] if record.get("corrected") else [])
+                              + ([rs.message] if rs.severity == "Warn" else [])), source)
         return new_id
     except qbxml.QBError as e:
         path = storage.save_error(record["kind"], req, answer, e.message)

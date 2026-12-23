@@ -234,11 +234,11 @@ class App(tk.Tk):
             self.conn_lbl.configure(fg="#fca5a5")
 
     # ------------------------------------------------------------ QuickBooks work (background)
-    def open_qb(self):
+    def open_qb(self, path=None):
         if self.demo:
             from ..demo import FakeQB
-            return FakeQB()
-        return QBConnection(self.company_path())
+            return FakeQB(path=self.company_path() if path is None else path)
+        return QBConnection(self.company_path() if path is None else path)
 
     def run_bg(self, text, fn, on_ok, on_done=None):
         """Run fn(report) in a worker thread; on_ok(result) runs back on the screen thread."""
@@ -306,17 +306,77 @@ class App(tk.Tk):
 
         def ok(lists):
             self.lists = lists
+            self._learn_company(lists)
             self._set_connected(True)
             self.refresh_lists()
             self.status(f"Connected: {lists.company}   {lists.file_path}   ({lists.summary()})")
 
         self.run_bg("Connecting to QuickBooks… (answer any QuickBooks window that opens)", work, ok)
 
+    def _learn_company(self, lists):
+        if not self.demo and storage.remember_company(self.settings, lists.company, lists.file_path):
+            storage.save_settings(self.settings)
+            self._fill_company_list()
+        if self.settings.get("auto_switch"):
+            self.select_connected_file()
+
+    def select_connected_file(self):
+        """Use the connected company's own file from now on, so QuickBooks can be closed."""
+        i = storage.company_index(self.settings, self.lists.company) if self.lists else -1
+        if i >= 0 and self.company_cb.current() != i + 1:
+            self.company_cb.current(i + 1)
+            self.settings["last_company"] = self.company_cb.get()
+            storage.save_settings(self.settings)
+
+    def switch_company(self, company, done):
+        """Open another saved company in the background, without pop-ups. done(error text or "").
+        The present connection is kept if the other file cannot be opened."""
+        i = storage.company_index(self.settings, company)
+        if i < 0:
+            done(f"the file of '{company}' is not known yet; connect to it once")
+            return
+        path = self.settings["company_files"][i]["path"]
+
+        def work(report):
+            try:
+                with self.open_qb(path) as qb:
+                    lists = poster.load_lists(qb)
+                    lists.file_path = getattr(qb, "file_name", "") or lists.file_path
+                    return lists
+            except QBConnectError as e:
+                return str(e)
+
+        def ok(lists):
+            if isinstance(lists, str):
+                done(lists)
+            elif lists.company.strip().lower() != company.strip().lower():
+                done(f"that file belongs to '{lists.company}'")
+            else:
+                self.company_cb.current(i + 1)
+                self.settings["last_company"] = self.company_cb.get()
+                storage.save_settings(self.settings)
+                self.lists = lists
+                self._set_connected(True)
+                self.refresh_lists()
+                done("")
+
+        self.run_bg(f"Switching to {company}…", work, ok)
+
+    def check_file(self, qb):
+        """The open file must be the one the lists came from (someone may have switched QuickBooks)."""
+        now, then = getattr(qb, "file_name", ""), self.lists.file_path if self.lists else ""
+        norm = lambda p: os.path.normcase(os.path.normpath(p))
+        if now and then and norm(now) != norm(then):
+            raise QBConnectError("Checking the company file", 0,
+                                 f"QuickBooks now has another company open ({now}). Nothing was posted. "
+                                 "Click 'Connect & Load Lists'.")
+
     def post_record(self, record, done):
         company = self.lists.company if self.lists else ""
 
         def work(report):
             with self.open_qb() as qb:
+                self.check_file(qb)
                 return poster.post(qb, record, company, "Screen")
 
         def ok(new_id):
@@ -341,6 +401,7 @@ class App(tk.Tk):
 
         def work(report):
             with self.open_qb() as qb:
+                self.check_file(qb)
                 return agent.run_queries(qb, req)
 
         self.run_bg(f"Answering: {req.title}…", work, done)
@@ -352,6 +413,7 @@ class App(tk.Tk):
         def work(report):
             try:
                 with self.open_qb() as qb:
+                    self.check_file(qb)
                     for i, b in enumerate(batches, 1):
                         report(f"Posting {i} of {len(batches)}…")
                         try:

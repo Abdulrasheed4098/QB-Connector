@@ -26,6 +26,7 @@ KINDS = {
     "paybill_bank": "Bill Payment - change bank",
     "bill_delete": "Delete Bill",
     "bill_item": "Change Bill Item",
+    "receive_payment": "Receive Payment",
 }
 
 ITEM_TYPES = {
@@ -663,12 +664,52 @@ def check_bill_item(raw, lists=None):
     return r
 
 
+
+def check_receive_payment(raw, lists=None):
+    """Payment received from a customer against open invoices: invoices = [{ref, amount}]."""
+    p = Problems()
+    r = {
+        "kind": "receive_payment",
+        "customer": _ref(p, lists, "customers", "Customer", raw.get("customer"), required=True),
+        "account": _ref(p, lists, "accounts", "Deposit To", raw.get("account"), required=True),
+        "date": p.run(parse_date, raw.get("date"), "Date"),
+        "ref": p.text("Reference No", raw.get("ref"), MAX["check_ref"]),
+        "memo": p.text("Memo", raw.get("memo"), MAX["memo"]),
+        "invoices": [],
+    }
+    if lists is not None and r["account"] and lists.accounts.get(r["account"]) not in (None, "", "Bank"):
+        p.add(f"Deposit To '{r['account']}' is not a Bank account in QuickBooks")
+    seen = set()
+    for i, ln in enumerate(raw.get("invoices") or [], 1):
+        no = clean(ln.get("ref")) or ""
+        if not no:
+            p.add(f"Invoice {i}: invoice number is required")
+        elif no.lower() in seen:
+            p.add(f"Invoice {no} is given twice")
+        seen.add(no.lower())
+        line = {"ref": no, "amount": p.run(parse_amount, ln.get("amount"), f"Invoice {i}: Amount", required=True)}
+        if not is_blank(ln.get("invoice_amount")):
+            # the bank confirmed another amount: correct the invoice first, then receive it in full
+            line["invoice_amount"] = p.run(parse_amount, ln.get("invoice_amount"), f"Invoice {i}: Invoice amount")
+            line["item"] = clean(ln.get("item")) or ""
+        r["invoices"].append(line)
+    if not r["invoices"]:
+        p.add("At least one invoice is required")
+    for ln in r["invoices"]:
+        if ln["amount"] is not None and ln["amount"] <= 0:
+            p.add(f"Invoice {ln['ref']}: amount must be more than zero")
+    p.raise_if_any()
+    r["total"] = _total(r["invoices"])
+    return r
+
+
 CHECKERS = {
     "item": check_item, "vendor": check_vendor, "customer": check_customer,
     "account": check_account, "invoice": check_invoice, "bill": check_bill, "cheque": check_cheque,
     "journal": check_journal, "deposit": check_deposit, "transfer": check_transfer,
     "paybill": check_paybill, "paybill_bank": check_paybill_bank,
     "bill_delete": check_bill_delete, "bill_item": check_bill_item,
+    "receive_payment": check_receive_payment,
 }
 
 
@@ -696,6 +737,8 @@ def describe(r):
     if k == "paybill_bank":
         return r.get("ref") or r["txn_id"], f"{r.get('vendor') or ''} {r['from_bank']} -> {r['to_bank']}".strip(), \
             r.get("amount")
+    if k == "receive_payment":
+        return ", ".join(i["ref"] for i in r["invoices"]), f"{r['customer']} -> {r['account']}", r["total"]
     if k == "bill_item":
         return r.get("ref") or r["txn_id"], f"{r['vendor']} {r['from_item']} -> {r['to_item']}", r["amount"]
     if k == "bill_delete":

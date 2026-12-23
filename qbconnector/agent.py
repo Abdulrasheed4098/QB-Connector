@@ -17,7 +17,7 @@ Request file:
      "lines": [{"item": "Bank Discount Receivable", "amount": "45250.50"}]}
   ]
 }
-kind: invoice, bill, bill_delete, bill_item, paybill, paybill_bank, cheque, journal, deposit, transfer, item, vendor, customer, account
+kind: invoice, receive_payment, bill, bill_delete, bill_item, paybill, paybill_bank, cheque, journal, deposit, transfer, item, vendor, customer, account
 (same fields as the screens; see records.py). Nothing is posted until the user clicks Post.
 
 Bill payment with WHT (QuickBooks "Set Discount"):
@@ -40,6 +40,15 @@ Delete an unpaid bill (e.g. posted twice by mistake):
      "ref": "4971", "amount": "20364"}
   Not deleted if vendor, Ref No or amount differ from QuickBooks, or if any payment, discount or
   credit is applied to the bill. The result shows the deleted TxnID as quickbooks_id.
+
+Payment received from a customer against open invoices:
+    {"kind": "receive_payment", "customer": "United Bank Limited", "date": "22/12/2026",
+     "account": "Standard Chartered", "memo": "", "invoices": [{"ref": "2026-11-10", "amount": "1081336"}]}
+  Refused if the invoice is not found for that customer or its open balance is less than the amount.
+  Bank paid a different amount than the invoice: add "invoice_amount" (the amount now on the invoice),
+  e.g. {"ref": "2026-11-10", "amount": "1080000", "invoice_amount": "1081336"}. The invoice is first
+  changed to the received amount, then received in full. "item" is needed only if the invoice has more
+  than one line with an amount. Not changed if anything is already received against the invoice.
 
 Change the item on a posted bill, paid or unpaid (booked to the wrong item):
     {"kind": "bill_item", "txn_id": "632C1-1797975400", "vendor": "Alba Traders", "ref": "6964",
@@ -270,6 +279,14 @@ def finish_query(folder, req, result, company):
     return rpath
 
 
+def other_company(req, lists):
+    """Company this request is for, if it is not the connected one (else "")."""
+    want = req.company.strip()
+    if req.error or not want or (lists is not None and want.lower() == (lists.company or "").strip().lower()):
+        return ""
+    return want
+
+
 def pending(folder):
     inbox = os.path.join(folder, "Inbox")
     try:
@@ -308,6 +325,8 @@ def finish(folder, req, company, outcome):
              else "Not posted (rejected by user)"}
         if b.status == "Added":
             e["quickbooks_id"] = b.result
+            if b.record and b.record.get("corrected"):
+                e["message"] = "Corrected " + ", ".join(b.record["corrected"])
         else:
             e["message"] = b.result or b.error or ""
         if b.record:
