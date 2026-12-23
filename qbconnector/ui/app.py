@@ -100,11 +100,12 @@ class App(tk.Tk):
         self.company_cb.set(last if last in vals else storage.CURRENT_FILE)
 
     def company_path(self):
-        i = self.company_cb.current()
-        files = self.settings.get("company_files", [])
-        if i <= 0 or i - 1 >= len(files):
-            return ""
-        return files[i - 1]["path"]
+        # read from the settings, not the screen: this also runs in the background thread
+        last = self.settings.get("last_company", storage.CURRENT_FILE)
+        for f in self.settings.get("company_files", []):
+            if last == f"{f['label']}   ({f['path']})":
+                return f["path"]
+        return ""
 
     def company_label(self):
         if self.lists:
