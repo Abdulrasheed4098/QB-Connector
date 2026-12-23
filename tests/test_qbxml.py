@@ -482,7 +482,110 @@ def test_companies():
     print("companies ok")
 
 
+def test_one_trip():
+    """Item, bills and payments in one request; double bills refused; new bills read back."""
+    import re
+    from qbconnector import agent, poster, storage
+    from qbconnector.records import Lists
+    storage.log = lambda *a, **k: None
+    storage.save_error = lambda *a, **k: ""
+
+    class QB:
+        def __init__(self, old=()):
+            self.bills = {b["id"]: dict(b) for b in old}
+            self.pays, self.n = [], 0
+
+        def send(self, xml):
+            ok = 'requestID="1" statusCode="0" statusSeverity="Info" statusMessage="ok"'
+            g = lambda tag, s=xml: (re.findall(f"<{tag}>(.*?)</{tag}>", s, re.S) or [""])[0]
+            if "<BillQueryRq" in xml:
+                rows = list(self.bills.values())
+                ids = re.findall("<TxnID>(.*?)</TxnID>", xml)
+                if ids:
+                    rows = [self.bills[i] for i in ids if i in self.bills]
+                elif "<EntityFilter>" in xml:
+                    rows = [b for b in rows if b["v"] in re.findall("<FullName>(.*?)</FullName>", xml)
+                            and g("FromTxnDate") <= b["d"] <= g("ToTxnDate")]
+                elif "NotPaidOnly" in xml:
+                    rows = [b for b in rows if not b.get("paid")]
+                line = lambda b: (f"<ItemLineRet><ClassRef><FullName>{b['c']}</FullName></ClassRef></ItemLineRet>"
+                                  if "IncludeLineItems" in xml and b["c"] else "")
+                body = "".join(f"<BillRet><TxnID>{b['id']}</TxnID><VendorRef><FullName>{b['v']}</FullName></VendorRef>"
+                               f"<TxnDate>{b['d']}</TxnDate><RefNumber>{b['r']}</RefNumber><AmountDue>{b['a']}</AmountDue>"
+                               f"<OpenAmount>{b['a']}</OpenAmount><IsPaid>{str(bool(b.get('paid'))).lower()}</IsPaid>"
+                               f"{line(b)}</BillRet>" for b in rows)
+                code = ok if rows else ok.replace('Code="0"', 'Code="1"')
+                return f"<QBXML><QBXMLMsgsRs><BillQueryRs {code}>{body}</BillQueryRs></QBXMLMsgsRs></QBXML>"
+            self.n += 1
+            i = f"N-{self.n}"
+            if "<BillAddRq" in xml:
+                a = sum(float(x) for x in re.findall("<Amount>(.*?)</Amount>", xml))
+                self.bills[i] = dict(id=i, v=g("FullName", g("VendorRef")), d=g("TxnDate"), r=g("RefNumber"), a=f"{a:.2f}",
+                                     c=g("FullName", g("ClassRef")))
+            if "<BillPaymentCheckAddRq" in xml:
+                app = re.findall("<AppliedToTxnAdd>(.*?)</AppliedToTxnAdd>", xml, re.S)
+                self.pays.append([re.findall("<TxnID>(.*?)</TxnID>", x)[0] for x in app])
+            tag = re.search(r"<(\w+Add)Rq", xml).group(1)
+            return (f"<QBXML><QBXMLMsgsRs><{tag}Rs {ok}><{tag[:-3]}Ret><TxnID>{i}</TxnID></{tag[:-3]}Ret></{tag}Rs>"
+                    "</QBXMLMsgsRs></QBXML>")
+
+    lists = Lists("Arcadian Cafe")
+    lists.accounts = {"BOP": "Bank", "WHT": "OtherCurrentLiability", "Sales": "Income", "COGS": "CostOfGoodsSold",
+                      "Inventory Asset": "OtherCurrentAsset"}
+    lists.vendors, lists.items, lists.classes = ["Raza", "Noor"], {"Cream": "Inventory Part"}, ["Store 1", "Store 3"]
+    lists.reindex()
+    bill = lambda ref, a="1000", d="11/12/2026", v="Raza", c="Store 3", i="Cream", **k: dict(
+        kind="bill", vendor=v, date=d, ref=ref, lines=[dict(kind="Item", target=i, qty="1", amount=a, cls=c)], **k)
+    pay = lambda ref, a="1000", v="Raza", **k: dict(kind="paybill", vendor=v, date="12/12/2026", bank="BOP", ref="77",
+                                                    bills=[dict(bill_ref=ref, amount=a, **k)])
+
+    def run(qb, *records):
+        req = agent.Request.__new__(agent.Request)
+        req.data, req.error, req.title, req.company = {"records": list(records)}, None, "t", "Arcadian Cafe"
+        bs = req.build(lists)
+        assert all(b.status == "Ready" for b in bs), [b.error for b in bs]
+        poster.post_all(qb, bs, "Arcadian Cafe", "t")
+        return bs
+
+    # new item + bill using it + WHT payment, all in one request
+    item = dict(kind="item", type="Inventory", name="Quinoa", income_account="Sales", expense_account="COGS",
+                asset_account="Inventory Asset")
+    qb = QB()
+    bs = run(qb, item, bill("1", i="Quinoa"), pay("1", "990", bill_amount="1000", discount="10", discount_account="WHT"))
+    assert [b.status for b in bs] == ["Added"] * 3, [b.result for b in bs]
+    assert qb.pays == [[bs[1].result]] and bs[1].verified["ok"] and "Quinoa" not in lists.items
+    # one bill paid by two cheques
+    qb = QB()
+    bs = run(qb, bill("2"), pay("2", "400"), pay("2", "600"))
+    assert qb.pays == [[bs[0].result]] * 2
+    old = dict(id="O-1", v="Raza", d="2026-12-11", r="0055", a="1000.00", c="Store 3", paid=True)
+    cases = [(bill("55"), True), (bill("55", a="900"), True), (bill("55", d="01/12/2026"), True),
+             (bill("55", a="900", d="01/12/2026"), False), (bill("55", c="Store 1"), False),
+             (bill("55", v="Noor"), False), (bill("56"), False), (bill("55", allow_duplicate=True), False)]
+    for rec, refused in cases:
+        qb = QB([old])
+        bs = run(qb, rec, pay("55", v=rec["vendor"]) if refused else bill("99", v="Noor"))
+        assert (bs[0].status == "Rejected") == refused, (rec, bs[0].status, bs[0].result)
+        if refused:             # neither entered nor paid
+            assert "Already in QuickBooks" in bs[0].result and bs[1].status == "Rejected" and not qb.pays
+            assert len(qb.bills) == 1
+    # without a number: vendor + date + amount + branch
+    none = dict(old, r="")
+    assert run(QB([none]), bill(""))[0].status == "Rejected" and run(QB([none]), bill("", a="5"))[0].status == "Added"
+    # the same bill twice in one request; two branches with the same number
+    assert [b.status for b in run(QB(), bill("7"), bill("7"))] == ["Added", "Rejected"]
+    assert [b.status for b in run(QB(), bill("7"), bill("7", c="Store 1"))] == ["Added", "Added"]
+    if os.environ.get("QBXML_XSD_DIR"):
+        from lxml import etree
+        schema = etree.XMLSchema(etree.parse(os.path.join(os.environ["QBXML_XSD_DIR"], "qbxmlops130.xsd")))
+        for q in (qbxml.bills_of_vendors_query(["A & B", "C"], "2026-11-01", "2026-12-24"),
+                  qbxml.bill_classes_query(["1-2", "3-4"])):
+            assert schema.validate(etree.fromstring(qbxml.envelope(q).split("?>", 2)[2].encode())), schema.error_log
+    print("one trip ok")
+
+
 if __name__ == "__main__":
+    test_one_trip()
     test_schema()
     test_lists_and_checks()
     test_errors_and_ids()

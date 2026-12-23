@@ -326,6 +326,24 @@ def bills_by_id_query(txn_ids):
             + "</BillQueryRq>")
 
 
+def bills_of_vendors_query(vendors, date_from, date_to):
+    """Headers only (no lines) of these vendors' bills in a date range: for the double-entry check."""
+    return ("<BillQueryRq>"
+            + block("TxnDateRangeFilter", el("FromTxnDate", date_from), el("ToTxnDate", date_to))
+            + block("EntityFilter", *[el("FullName", v) for v in vendors])
+            + "".join(f"<IncludeRetElement>{t}</IncludeRetElement>" for t in
+                      ("TxnID", "VendorRef", "TxnDate", "AmountDue", "RefNumber", "IsPaid"))
+            + "</BillQueryRq>")
+
+
+def bill_classes_query(txn_ids):
+    return ("<BillQueryRq>" + "".join(el("TxnID", t) for t in txn_ids)
+            + "<IncludeLineItems>true</IncludeLineItems>"
+            + "".join(f"<IncludeRetElement>{t}</IncludeRetElement>" for t in
+                      ("TxnID", "ExpenseLineRet", "ItemLineRet"))
+            + "</BillQueryRq>")
+
+
 def billpay_by_id_query(txn_id):
     return "<BillPaymentCheckQueryRq>" + el("TxnID", txn_id) + "</BillPaymentCheckQueryRq>"
 

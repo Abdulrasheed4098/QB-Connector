@@ -52,6 +52,10 @@ Nothing reaches QuickBooks without your click. Results go to `Results\` so Claud
 On every Connect, the app also saves `lists - <company>.json` there, so Claude uses your exact names.
 The Claude desktop app needs that folder connected. See `HOW_TO.txt` in the folder for the file format.
 
+Since 1.10: a new item, the bill that uses it and its payment can be sent in one request; a bill already in
+QuickBooks (same vendor, branch and Ref No, with the same date or amount) is refused and not paid; every new
+bill is read back after posting; and when QuickBooks is busy the request is tried again by itself.
+
 ### Both companies without switching by hand
 QuickBooks lets other programs use one company file at a time. To let the app change files itself:
 1. In each company, logged in as Admin in single-user mode: Edit > Preferences > Integrated Applications >

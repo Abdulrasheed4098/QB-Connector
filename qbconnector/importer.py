@@ -208,6 +208,7 @@ class Batch:
         self.error = None
         self.status = ""         # Ready / Error / Added / Rejected / Skipped
         self.result = ""
+        self.verified = None     # bills: what QuickBooks shows after posting
 
     @property
     def row_text(self):

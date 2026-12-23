@@ -1,4 +1,5 @@
 """Load lists from QuickBooks and post checked records, with logging."""
+import datetime as _dt
 from decimal import Decimal
 
 from . import qbxml, storage
@@ -83,6 +84,151 @@ def check_bill_amounts(qb, record):
     if problems:
         raise qbxml.QBError("-", "\n".join(problems))
     return record
+
+
+def _ref_key(ref):
+    ref = (ref or "").strip().lower()
+    return ref.lstrip("0") or ref
+
+
+def _classes(record):
+    return {(ln.get("cls") or "").strip().lower() for ln in record["lines"]} - {""}
+
+
+def _same_branch(a, b):
+    """Bills of two branches may carry the same number; without a class they count as the same."""
+    return not a or not b or bool(a & b)
+
+
+def find_duplicates(qb, bills):
+    """Before entering bills: which are already in QuickBooks (or twice in this request)?
+    Same vendor, branch (class) and Ref No with the same date or the same amount; a bill without
+    Ref No: same vendor, branch, date and amount. Returns {position in bills: reason}."""
+    out, seen, look = {}, {}, []
+    for n, r in enumerate(bills):
+        if r.get("allow_duplicate"):
+            continue
+        ref, cls = _ref_key(r.get("ref")), _classes(r)
+        key = (r["vendor"].strip().lower(), ref)
+        for m in seen.get(key, []):
+            o = bills[m]
+            same = (o["date"] == r["date"], o["total"] == r["total"])
+            if _same_branch(cls, _classes(o)) and (any(same) if ref else all(same)):
+                out[n] = "Same bill is twice in this request; entered once only"
+                break
+        seen.setdefault(key, []).append(n)
+        if n not in out:
+            look.append(n)
+    if not look:
+        return out
+    days = [_dt.date.fromisoformat(bills[n]["date"]) for n in look]
+    span = _dt.timedelta(days=45)
+    names = sorted({bills[n]["vendor"] for n in look})
+    old = {}
+    for i in range(0, len(names), 40):
+        rs = _ask(qb, qbxml.bills_of_vendors_query(names[i:i + 40], (min(days) - span).isoformat(),
+                                                   (max(days) + span).isoformat()))
+        for b in rs.rets:
+            t = lambda tag, d="": qbxml.txt(b, tag, d)
+            old.setdefault((t("VendorRef/FullName").strip().lower(), _ref_key(t("RefNumber"))), []).append(
+                {"id": t("TxnID"), "date": t("TxnDate"), "amount": Decimal(t("AmountDue", "0")),
+                 "ref": t("RefNumber"), "paid": t("IsPaid").lower() == "true"})
+    hits = {}
+    for n in look:
+        r = bills[n]
+        ref = _ref_key(r.get("ref"))
+        for o in old.get((r["vendor"].strip().lower(), ref), []):
+            same = (o["date"] == r["date"], o["amount"] == r["total"])
+            if any(same) if ref else all(same):
+                hits.setdefault(n, []).append(o)
+    ids, classes = sorted({o["id"] for v in hits.values() for o in v}), {}
+    for i in range(0, len(ids), 50):
+        for b in _ask(qb, qbxml.bill_classes_query(ids[i:i + 50])).rets:
+            classes[qbxml.txt(b, "TxnID")] = {
+                qbxml.txt(ln, "ClassRef/FullName").strip().lower()
+                for tag in ("ItemLineRet", "ExpenseLineRet") for ln in b.iter(tag)} - {""}
+    for n, v in hits.items():
+        for o in v:
+            if _same_branch(_classes(bills[n]), classes.get(o["id"], set())):
+                out[n] = (f"Already in QuickBooks: bill {o['ref'] or '(no number)'} of {show_date(o['date'])}, "
+                          f"{o['amount']:,.2f}, {'paid' if o['paid'] else 'unpaid'} (TxnID {o['id']}). Not entered again")
+                break
+    return out
+
+
+def _ask(qb, req):
+    rs = qbxml.parse_response(qb.send(qbxml.envelope(req)))[0]
+    if not rs.ok:
+        raise qbxml.QBError(rs.code, rs.message, req)
+    return rs
+
+
+def post_all(qb, batches, company, source, report=lambda m: None, started=lambda: None):
+    """Post a list of checked batches in order, on one connection. Bills are first checked for double
+    entry; a payment in the same request finds its bill by vendor + Ref No, and is not posted if
+    that bill was refused. Afterwards the new bills are read back (batch.verified)."""
+    bills = [b for b in batches if b.record["kind"] == "bill"]
+    if bills:
+        report("Checking for bills already in QuickBooks\u2026")
+        dup = find_duplicates(qb, [b.record for b in bills])
+        dup = {id(bills[n]): why for n, why in dup.items()}
+    else:
+        dup = {}
+    started()
+    new = {}            # (vendor, ref) -> TxnIDs entered now, None = refused
+    for i, b in enumerate(batches, 1):
+        report(f"Posting {i} of {len(batches)}\u2026")
+        r = b.record
+        key = (r["vendor"].strip().lower(), (r.get("ref") or "").strip().lower()) if r["kind"] == "bill" else None
+        try:
+            if id(b) in dup:
+                name, party, amount = describe(r)
+                storage.log(company, KINDS["bill"], name, party, show_date(r["date"]), amount, "Rejected", "",
+                            dup[id(b)], source)
+                raise qbxml.QBError("-", dup[id(b)])
+            if r["kind"] == "paybill":
+                _link_new_bills(r, new)
+            b.result = post(qb, r, company, source)
+            b.status = "Added"
+            if key:
+                new.setdefault(key, []).append(b.result)
+        except qbxml.QBError as e:
+            b.status, b.result = "Rejected", e.message
+            if key:
+                new.setdefault(key, []).append(None)
+    _read_back(qb, [b for b in bills if b.status == "Added"], report)
+
+
+def _link_new_bills(record, new):
+    for x in record["bills"]:
+        if x.get("txn_id"):
+            continue
+        ids = new.get((record["vendor"].strip().lower(), (x["bill_ref"] or "").strip().lower()))
+        if ids is None:
+            continue                    # not in this request: looked up among the open bills
+        if None in ids:
+            raise qbxml.QBError("-", f"Not paid: bill '{x['bill_ref']}' in this request was not entered")
+        if len(ids) > 1:
+            raise qbxml.QBError("-", f"Not paid: {len(ids)} bills '{x['bill_ref']}' in this request; "
+                                     "pay them by txn_id")
+        x["txn_id"] = ids[0]
+
+
+def _read_back(qb, done, report):
+    """Amount and paid status of the bills just entered, as QuickBooks now shows them."""
+    try:
+        for i in range(0, len(done), 100):
+            report("Checking the new bills in QuickBooks\u2026")
+            rs = _ask(qb, qbxml.bills_by_id_query([b.result for b in done[i:i + 100]]))
+            got = {x["txn_id"]: x for x in qbxml.read_open_bills(rs)}
+            for b in done[i:i + 100]:
+                x = got.get(b.result)
+                b.verified = {"found": x is not None}
+                if x:
+                    b.verified.update(amount=x["amount_due"], paid=x["is_paid"],
+                                      ok=Decimal(x["amount_due"]) == b.record["total"])
+    except Exception:
+        pass                            # only an extra check; the entries themselves are saved
 
 
 def check_paybill_bank(qb, record):

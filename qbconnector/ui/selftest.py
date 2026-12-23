@@ -98,6 +98,50 @@ def run():
         ag.auto_var.set(False)
         ag._auto_changed()
         note("agent auto-post ok")
+        # QuickBooks busy for a moment: nothing sent, no pop-up, tried again by itself; a half-written
+        # file is read again; a new item is known to the next request without connecting again
+        from ..session import QBConnectError
+        busy_open, tries = app.open_qb, []
+
+        def busy(path=None):
+            tries.append(1)
+            if len(tries) < 3:
+                raise QBConnectError("Opening the company file", 0x80040414, "window open")
+            return busy_open(path)
+
+        ag.RETRY_S, app.open_qb, seen_msgs = 0.2, busy, len(msgs)
+        rec = {"kind": "invoice", "customer": "MCB Bank", "date": "31/10/2026", "ref": "R-1",
+               "lines": [{"item": "Bank Discount Receivable", "amount": "5"}]}
+        half = os.path.join(agent_dir, "Inbox", "half.json")
+        with open(os.path.join(agent_dir, "Inbox", "busy1.json"), "w") as f:
+            json.dump({"request_id": "busy1", "records": [rec]}, f)
+        with open(half, "w") as f:
+            f.write('{"request_id": "half",')
+        stamp = os.path.getmtime(half)
+        ag.auto_var.set(True)
+        ag.scan(quiet=True)
+        with open(half, "w") as f:
+            json.dump({"request_id": "half", "queries": ["open_bills"]}, f)
+        os.utime(half, (stamp, stamp))
+        with open(os.path.join(agent_dir, "Inbox", "new1.json"), "w") as f:
+            json.dump({"request_id": "new1", "records": [
+                {"kind": "vendor", "name": "New Shop"},
+                {"kind": "cheque", "bank": "Petty Cash", "date": "31/10/2026", "payee": "New Shop",
+                 "lines": [{"kind": "Expense", "target": "Freight", "amount": "5"}]}]}, f)
+        t0 = time.time()
+        while time.time() - t0 < 40 and not all(os.path.exists(os.path.join(
+                agent_dir, "Results", f"{x}.result.json")) for x in ("busy1", "half", "new1")):
+            app.update()
+            time.sleep(0.02)
+        wait()
+        for x in ("busy1", "new1"):
+            r = json.load(open(os.path.join(agent_dir, "Results", f"{x}.result.json")))
+            assert all(e["status"] == "Added" for e in r["entries"]), r
+        assert os.path.exists(os.path.join(agent_dir, "Results", "half.result.json")), "half-written file not read again"
+        assert len(tries) >= 3 and len(msgs) == seen_msgs and "New Shop" in app.lists.vendors, (tries, msgs[seen_msgs:])
+        app.open_qb, ag.RETRY_S = busy_open, type(ag).RETRY_S
+        ag.auto_var.set(False)
+        note("agent retry ok")
         # read-only question: answered without asking; write requests are refused
         q = {"request_id": "q1", "title": "open bills", "queries": [
             "open_bills", "account_balances",

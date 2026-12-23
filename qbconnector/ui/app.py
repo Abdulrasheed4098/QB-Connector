@@ -241,8 +241,9 @@ class App(tk.Tk):
             return FakeQB(path=self.company_path() if path is None else path)
         return QBConnection(self.company_path() if path is None else path)
 
-    def run_bg(self, text, fn, on_ok, on_done=None):
-        """Run fn(report) in a worker thread; on_ok(result) runs back on the screen thread."""
+    def run_bg(self, text, fn, on_ok, on_done=None, on_err=None):
+        """Run fn(report) in a worker thread; on_ok(result) runs back on the screen thread.
+        on_err(exception) replaces the error pop-up (automatic work must not wait for a click)."""
         if self.busy:
             self.notify("Please wait", "Still working on the previous request.")
             return
@@ -272,6 +273,8 @@ class App(tk.Tk):
                     self.configure(cursor="")
                     if item[0] == "ok":
                         on_ok(item[1])
+                    elif on_err:
+                        on_err(item[1])
                     else:
                         self._show_error(item[1], item[2])
                     return
@@ -309,6 +312,9 @@ class App(tk.Tk):
             self.lists = lists
             self._learn_company(lists)
             self._set_connected(True)
+            for t in self.tabs:
+                if hasattr(t, "forget_tries"):
+                    t.forget_tries()
             self.refresh_lists()
             self.status(f"Connected: {lists.company}   {lists.file_path}   ({lists.summary()})")
 
@@ -397,7 +403,7 @@ class App(tk.Tk):
 
         self.run_bg(f"Loading unpaid bills for {vendor}…", work, ok)
 
-    def run_query(self, req, done):
+    def run_query(self, req, done, on_err=None):
         from .. import agent
 
         def work(report):
@@ -405,9 +411,10 @@ class App(tk.Tk):
                 self.check_file(qb)
                 return agent.run_queries(qb, req)
 
-        self.run_bg(f"Answering: {req.title}…", work, done)
+        self.run_bg(f"Answering: {req.title}…", work, done, on_err=on_err)
 
-    def post_batches(self, batches, done, progress=None, source="Excel"):
+    def post_batches(self, batches, done, progress=None, source="Excel", quiet=False):
+        """done(error or None). error.started = False: nothing was sent, so it is safe to try again."""
         company = self.lists.company if self.lists else ""
         holder = {}
 
@@ -415,23 +422,19 @@ class App(tk.Tk):
             try:
                 with self.open_qb() as qb:
                     self.check_file(qb)
-                    for i, b in enumerate(batches, 1):
-                        report(f"Posting {i} of {len(batches)}…")
-                        try:
-                            b.result = poster.post(qb, b.record, company, source)
-                            b.status = "Added"
-                        except QBError as e:
-                            b.status, b.result = "Rejected", e.message
-            except QBConnectError as e:
+                    poster.post_all(qb, batches, company, source, report,
+                                    started=lambda: holder.update(started=True))
+            except Exception as e:
+                e.started = bool(holder.get("started"))
                 holder["err"] = e
             return None
 
         def ok(_):
-            if "err" in holder:
+            if "err" in holder and not quiet:
                 self.error("QuickBooks connection", f"Posting stopped:\n\n{holder['err']}\n\n"
                            "Rows still marked Ready were not posted.")
             self.status("Import finished.")
-            done(None)
+            done(holder.get("err"))
 
         self.run_bg("Posting to QuickBooks…", work, ok, on_done=progress)
 

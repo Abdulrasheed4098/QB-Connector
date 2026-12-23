@@ -388,6 +388,7 @@ def check_bill(raw, lists=None):
         "ref": p.text("Ref No", raw.get("ref"), MAX["bill_ref"]),
         "terms": _ref(p, lists, "terms", "Terms", raw.get("terms")),
         "memo": p.text("Memo", raw.get("memo"), MAX["memo"]),
+        "allow_duplicate": parse_bool(raw.get("allow_duplicate")),
     }
     r["lines"] = _purchase_lines(p, lists, raw.get("lines"))
     p.raise_if_any()

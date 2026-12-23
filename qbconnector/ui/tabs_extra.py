@@ -191,6 +191,7 @@ class AgentTab(ImportTab):
     """Requests prepared by Claude arrive as files in the Agent folder; you check and post them."""
 
     POLL_MS = 3000
+    RETRY_S = 15
 
     def __init__(self, master, app):
         ttk.Frame.__init__(self, master)
@@ -205,8 +206,8 @@ class AgentTab(ImportTab):
         ttk.Label(top, text="Agent Inbox", style="Title.TLabel").pack(anchor="w")
         ttk.Label(top, style="Hint.TLabel", wraplength=1100, justify="left", text=(
             "Ask Claude in the chat (e.g. 'invoice MCB Bank 45,250 October discount share, Store 1'). "
-            "Claude puts the entries here. Check them, then click Post. Nothing goes to QuickBooks "
-            "without your click. Claude reads the result back from the Results folder.")).pack(anchor="w")
+            "Claude puts the entries here. Check them, then click Post, or tick automatic posting. A bill "
+            "already in QuickBooks is refused. Claude reads the result back from the Results folder.")).pack(anchor="w")
         bar = ttk.Frame(self)
         bar.pack(fill="x", padx=14)
         ttk.Label(bar, text="Agent folder:").pack(side="left")
@@ -294,6 +295,18 @@ class AgentTab(ImportTab):
             self.app.status("Company switching is ON: keep the QuickBooks window closed, so both files can be opened.")
             self.auto_post_next()
 
+    def forget_tries(self):
+        """The user connected again (lists are fresh): check every waiting request once more."""
+        for r in self.requests:
+            r.auto_tried = r.answered = False
+            r.retry_at = 0
+
+    def _later(self, r, err):
+        """QuickBooks was busy or a window was open in it: nothing was sent, so try again shortly."""
+        r.auto_tried = r.answered = False
+        r.retry_at = time.time() + self.RETRY_S
+        self.app.status(f"Waiting for QuickBooks: {str(err).splitlines()[0]}  Trying again.")
+
     def switch_next(self):
         """Open the company of the first waiting request that belongs to the other one."""
         if not self.switch_var.get() or self.app.busy or self.app.lists is None or time.time() < self._switch_wait:
@@ -322,6 +335,8 @@ class AgentTab(ImportTab):
         for r in self.requests:
             if self.switch_var.get() and agent.other_company(r, self.app.lists):
                 continue        # answered after switching to its company
+            if getattr(r, "retry_at", 0) > time.time():
+                continue
             if r.queries and not r.error and not getattr(r, "answered", False):
                 r.answered = True
                 company = self.app.lists.company
@@ -332,7 +347,7 @@ class AgentTab(ImportTab):
                     self.scan()
                     self.after(300, self.auto_post_next)
 
-                self.app.run_query(r, done)
+                self.app.run_query(r, done, on_err=lambda e, r=r: self._later(r, e))
                 return True
         return False
 
@@ -349,6 +364,8 @@ class AgentTab(ImportTab):
             return
         for r in self.requests:
             if r.error or r.queries is not None or getattr(r, "auto_tried", False):
+                continue
+            if getattr(r, "retry_at", 0) > time.time():
                 continue
             if self.switch_var.get() and agent.other_company(r, self.app.lists):
                 continue        # posted after switching to its company
@@ -370,20 +387,22 @@ class AgentTab(ImportTab):
         try:
             if not self.app.busy:
                 self.scan(quiet=True)
-                if self.switch_var.get():
-                    self.auto_post_next()       # finish this company's requests, then switch
+                if self.app.lists is not None:
+                    self.auto_post_next()       # anything still waiting, then switch company if allowed
         finally:
             self.after(self.POLL_MS, self._poll)
 
     def scan(self, quiet=False):
         paths = agent.pending(self.folder)
         stamp = [(p, _mtime(p)) for p in paths]
-        if [(r.path, r.mtime) for r in self.requests] == stamp and quiet:
+        # a file read while it was still being written: read it again (for one minute)
+        half = {(r.path, r.mtime) for r in self.requests if r.error and time.time() - r.mtime < 60}
+        if [(r.path, r.mtime) for r in self.requests] == stamp and quiet and not half:
             return
         if self.app.busy:
             return
         keep = self.current.path if self.current else None
-        old = {(r.path, r.mtime): r for r in self.requests}
+        old = {(r.path, r.mtime): r for r in self.requests if (r.path, r.mtime) not in half}
         # keep already-checked requests as they are (same objects); re-read new or changed files
         self.requests = [old.get(st) or agent.Request(st[0]) for st in stamp]
         if self.current is not None and self.current not in self.requests:
@@ -469,9 +488,20 @@ class AgentTab(ImportTab):
         self._post(r, ready)
 
     def _post(self, r, ready, auto=False):
-        def done(_):
+        def done(err):
             self.redraw()
+            if auto and err is not None and not err.started:
+                self._later(r, err)
+                return
             company = self.app.lists.company if self.app.lists else ""
+            new_names = [b.record for b in ready if b.status == "Added" and b.kind in agent.LIST_KINDS]
+            if new_names and self.app.lists:
+                for rec in new_names:
+                    agent.add_to_lists(self.app.lists, rec)
+                agent.write_lists(self.folder, self.app.lists)
+                for w in self.requests:         # a request that waited for this item or vendor
+                    if not agent.other_company(w, self.app.lists):
+                        w.auto_tried = False
             agent.finish(self.folder, r, company, "Posted")
             added = sum(1 for b in ready if b.status == "Added")
             text = (f"{added} of {len(ready)} entr{'y' if len(ready) == 1 else 'ies'} added to QuickBooks"
@@ -484,7 +514,8 @@ class AgentTab(ImportTab):
             self.scan()
             self.after(500, self.auto_post_next)
 
-        self.app.post_batches(ready, done, progress=self.redraw, source="Agent (auto)" if auto else "Agent")
+        self.app.post_batches(ready, done, progress=self.redraw, source="Agent (auto)" if auto else "Agent",
+                              quiet=auto)
 
     def reject(self):
         r = self.current

@@ -50,12 +50,24 @@ Payment received from a customer against open invoices:
   changed to the received amount, then received in full. "item" is needed only if the invoice has more
   than one line with an amount. Not changed if anything is already received against the invoice.
 
+Items, vendors, bills and their payments in ONE request (version 1.10+):
+  Put them in this order in "records". A bill may use an item or vendor that is new in the same request.
+  A paybill gives only "bill_ref" (no txn_id): it pays the bill of that vendor entered in this request,
+  otherwise the vendor's open bill with that number. If a bill is refused, its payment is not made.
+
+Double entry (version 1.10+):
+  A bill is refused if QuickBooks already has the same vendor, branch (class) and Ref No with the same
+  date or the same amount (45 days before to 45 days after), or, without a Ref No, the same vendor,
+  branch, date and amount. To enter it anyway add "allow_duplicate": true to the bill.
+  In the result every new bill has "verified": amount and paid, read back from QuickBooks.
+
 Change the item on a posted bill, paid or unpaid (booked to the wrong item):
     {"kind": "bill_item", "txn_id": "632C1-1797975400", "vendor": "Alba Traders", "ref": "6964",
      "amount": "184000", "from_item": "Dalda Oil Cas 05Ltrs", "to_item": "Fry All Oil Tin 16Ltrs"}
   Every line with from_item gets to_item; quantity, amount, class and payment stay the same.
   Not changed if vendor, Ref No or amount differ from QuickBooks.
 """
+import copy
 import datetime as _dt
 import json
 import os
@@ -88,6 +100,20 @@ def ensure(folder):
     return folder
 
 
+LIST_KINDS = {"item": "items", "vendor": "vendors", "customer": "customers", "account": "accounts"}
+
+
+def add_to_lists(lists, record):
+    """Make a new item, vendor, customer or account known without loading all lists again."""
+    cat = LIST_KINDS.get(record["kind"])
+    if not cat:
+        return False
+    name = f"{record['parent']}:{record['name']}" if record.get("parent") else record["name"]
+    if not lists.match(cat, name):
+        lists.add_name(cat, name, record.get("type"))
+    return True
+
+
 class Request:
     def __init__(self, path):
         self.path = path
@@ -117,6 +143,9 @@ class Request:
             return self.batches
         wrong_company = (lists is not None and self.company
                          and self.company.strip().lower() != (lists.company or "").strip().lower())
+        if lists is not None and any(str((r or {}).get("kind", "")).lower() in LIST_KINDS
+                                     for r in self.data.get("records") or []):
+            lists = copy.deepcopy(lists)        # later records may use names added by earlier ones
         for i, raw in enumerate(self.data.get("records") or [], 1):
             raw = dict(raw or {})
             kind = str(raw.pop("kind", "")).strip().lower()
@@ -132,6 +161,8 @@ class Request:
                 try:
                     b.record = check(kind, raw, lists)
                     b.status = "Ready"
+                    if lists is not None:
+                        add_to_lists(lists, b.record)
                 except InputError as e:
                     b.status, b.error = "Error", str(e)
             b.result = (b.error or "").replace("\n", " | ")
@@ -325,6 +356,8 @@ def finish(folder, req, company, outcome):
              else "Not posted (rejected by user)"}
         if b.status == "Added":
             e["quickbooks_id"] = b.result
+            if b.verified:
+                e["verified"] = b.verified
             if b.record and b.record.get("corrected"):
                 e["message"] = "Corrected " + ", ".join(b.record["corrected"])
         else:
