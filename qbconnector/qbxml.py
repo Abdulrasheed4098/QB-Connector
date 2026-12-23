@@ -233,11 +233,26 @@ def bill_delete(r):
     return "<TxnDelRq>" + el("TxnDelType", "Bill") + el("TxnID", r["txn_id"]) + "</TxnDelRq>"
 
 
+
+def bill_item_mod(r):
+    """Change only the item on some lines of an existing bill (lines come from poster.check_bill_item).
+    Every item line is sent, because QuickBooks deletes item lines left out of a BillMod."""
+    lines = ""
+    for l in r["mod_lines"]:
+        body = el("TxnLineID", l["line_id"])
+        if l["change"]:   # order: ItemRef, Desc, Quantity, Cost, Amount, CustomerRef, ClassRef
+            body += (ref("ItemRef", r["to_item"]) + el("Desc", l["desc"]) + el("Quantity", l["qty"])
+                     + el("Amount", l["amount"]) + ref("CustomerRef", l["customer"]) + ref("ClassRef", l["cls"]))
+        lines += f"<ItemLineMod>{body}</ItemLineMod>"
+    return ("<BillModRq><BillMod>" + el("TxnID", r["txn_id"]) + el("EditSequence", r["edit_seq"])
+            + lines + "</BillMod></BillModRq>")
+
+
 BUILDERS = {
     "item": item_add, "vendor": vendor_add, "customer": customer_add, "account": account_add,
     "invoice": invoice_add, "bill": bill_add, "cheque": cheque_add, "journal": journal_add, "deposit": deposit_add,
     "transfer": transfer_add, "paybill": paybill_add, "paybill_bank": paybill_bank_mod,
-    "bill_delete": bill_delete,
+    "bill_delete": bill_delete, "bill_item": bill_item_mod,
 }
 
 
@@ -293,6 +308,24 @@ def read_bill_for_delete(rs):
                 "date": txt(n, "TxnDate"), "amount_due": txt(n, "AmountDue", "0"),
                 "open_amount": txt(n, "OpenAmount", "0"), "is_paid": txt(n, "IsPaid").lower() == "true",
                 "linked": [txt(l, "TxnType") + " " + txt(l, "RefNumber") for l in n.findall("LinkedTxn")]}
+    return None
+
+
+
+def bill_lines_query(txn_id):
+    return "<BillQueryRq>" + el("TxnID", txn_id) + el("IncludeLineItems", True) + "</BillQueryRq>"
+
+
+def read_bill_lines(rs):
+    for n in rs.rets:
+        return {"txn_id": txt(n, "TxnID"), "edit_seq": txt(n, "EditSequence"),
+                "vendor": txt(n, "VendorRef/FullName"), "ref": txt(n, "RefNumber"),
+                "amount_due": txt(n, "AmountDue", "0"), "is_paid": txt(n, "IsPaid").lower() == "true",
+                "groups": len(n.findall("ItemGroupLineRet")),
+                "lines": [{"line_id": txt(l, "TxnLineID"), "item": txt(l, "ItemRef/FullName"),
+                           "desc": txt(l, "Desc"), "qty": txt(l, "Quantity"), "amount": txt(l, "Amount"),
+                           "customer": txt(l, "CustomerRef/FullName"), "cls": txt(l, "ClassRef/FullName")}
+                          for l in n.findall("ItemLineRet")]}
     return None
 
 

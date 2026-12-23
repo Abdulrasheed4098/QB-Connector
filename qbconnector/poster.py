@@ -138,6 +138,46 @@ def check_bill_delete(qb, record):
     return record
 
 
+
+def check_bill_item(qb, record):
+    """Before changing the item: bill must match vendor, Ref No and amount, and have the from_item.
+    Fills in the EditSequence and all the item lines (unchanged lines are sent back by ID)."""
+    req = qbxml.bill_lines_query(record["txn_id"])
+    rs = qbxml.parse_response(qb.send(qbxml.envelope(req)))[0]
+    if not rs.ok:
+        raise qbxml.QBError(rs.code, rs.message, req)
+    cur = qbxml.read_bill_lines(rs)
+    if cur is None:
+        raise qbxml.QBError("-", f"Bill {record['txn_id']} not found in QuickBooks")
+    same = lambda a, b: a.strip().lower() == b.strip().lower()
+    problems = []
+    if not same(cur["vendor"], record["vendor"]):
+        problems.append(f"Bill is for '{cur['vendor']}' in QuickBooks, not '{record['vendor']}'")
+    if record.get("ref") and not same(cur["ref"], record["ref"]):
+        problems.append(f"Bill Ref No is '{cur['ref']}' in QuickBooks, not '{record['ref']}'")
+    due = Decimal(cur["amount_due"] or "0")
+    if due != record["amount"]:
+        problems.append(f"Bill is {due:,.2f} in QuickBooks, not {record['amount']:,.2f}")
+    if cur["groups"]:
+        problems.append("Bill has a group item; change it in QuickBooks")
+    for l in cur["lines"]:
+        l["change"] = same(l["item"], record["from_item"])
+    if not any(l["change"] for l in cur["lines"]):
+        problems.append(f"No line with item '{record['from_item']}' on this bill")
+    if problems:
+        raise qbxml.QBError("-", "\n".join(problems))
+    record["edit_seq"], record["mod_lines"], record["was_paid"] = cur["edit_seq"], cur["lines"], cur["is_paid"]
+    return record
+
+
+def confirm_bill_item(rs, record):
+    """After the change: QuickBooks must return the same bill amount and paid status."""
+    new = qbxml.read_bill_lines(rs)
+    if new and (Decimal(new["amount_due"] or "0") != record["amount"] or new["is_paid"] != record["was_paid"]):
+        raise qbxml.QBError("-", f"Item was changed, but the bill is now {new['amount_due']} "
+                                 f"({'paid' if new['is_paid'] else 'unpaid'}); check it in QuickBooks")
+
+
 def post(qb, record, company="", source="Screen"):
     """Send one checked record to QuickBooks. Returns the new TxnID/ListID.
     Raises QBError (rejected by QuickBooks) or QBConnectError (connection problem).
@@ -156,14 +196,18 @@ def post(qb, record, company="", source="Screen"):
             check_paybill_bank(qb, record)
         elif record["kind"] == "bill_delete":
             check_bill_delete(qb, record)
+        elif record["kind"] == "bill_item":
+            check_bill_item(qb, record)
         req = qbxml.envelope(qbxml.build(record))
         answer = qb.send(req)
         rs = qbxml.parse_response(answer)[0]
         if not rs.ok:
             raise qbxml.QBError(rs.code, rs.message, req, answer)
+        if record["kind"] == "bill_item":
+            confirm_bill_item(rs, record)
         new_id = qbxml.added_id(rs)
         storage.log(company, label, name, party, date, amount,
-                    "Deleted" if record["kind"] == "bill_delete" else "Added", new_id,
+                    {"bill_delete": "Deleted", "bill_item": "Changed"}.get(record["kind"], "Added"), new_id,
                     rs.message if rs.severity == "Warn" else "", source)
         return new_id
     except qbxml.QBError as e:

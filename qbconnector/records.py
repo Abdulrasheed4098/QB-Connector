@@ -25,6 +25,7 @@ KINDS = {
     "transfer": "Transfer",
     "paybill_bank": "Bill Payment - change bank",
     "bill_delete": "Delete Bill",
+    "bill_item": "Change Bill Item",
 }
 
 ITEM_TYPES = {
@@ -638,12 +639,36 @@ def check_bill_delete(raw, lists=None):
     return r
 
 
+
+def check_bill_item(raw, lists=None):
+    """Change the item on the lines of a posted bill (paid or not). Only the item changes."""
+    p = Problems()
+    txn = clean(raw.get("txn_id"))
+    if not txn:
+        p.add("TxnID of the bill is required")
+    r = {
+        "kind": "bill_item",
+        "txn_id": txn,
+        "vendor": _ref(p, lists, "vendors", "Vendor", raw.get("vendor"), required=True),
+        "ref": clean(raw.get("ref")) or "",
+        "amount": p.run(parse_amount, raw.get("amount"), "Bill amount", required=True),
+        "from_item": _ref(p, lists, "items", "From item", raw.get("from_item"), required=True),
+        "to_item": _ref(p, lists, "items", "To item", raw.get("to_item"), required=True),
+        "memo": clean(raw.get("memo")) or "",
+    }
+    if r["from_item"] and r["from_item"] == r["to_item"]:
+        p.add("From item and To item are the same")
+    p.raise_if_any()
+    r["total"] = r["amount"]
+    return r
+
+
 CHECKERS = {
     "item": check_item, "vendor": check_vendor, "customer": check_customer,
     "account": check_account, "invoice": check_invoice, "bill": check_bill, "cheque": check_cheque,
     "journal": check_journal, "deposit": check_deposit, "transfer": check_transfer,
     "paybill": check_paybill, "paybill_bank": check_paybill_bank,
-    "bill_delete": check_bill_delete,
+    "bill_delete": check_bill_delete, "bill_item": check_bill_item,
 }
 
 
@@ -671,6 +696,8 @@ def describe(r):
     if k == "paybill_bank":
         return r.get("ref") or r["txn_id"], f"{r.get('vendor') or ''} {r['from_bank']} -> {r['to_bank']}".strip(), \
             r.get("amount")
+    if k == "bill_item":
+        return r.get("ref") or r["txn_id"], f"{r['vendor']} {r['from_item']} -> {r['to_item']}", r["amount"]
     if k == "bill_delete":
         return r.get("ref") or r["txn_id"], r["vendor"], r["amount"]
     if k == "journal":

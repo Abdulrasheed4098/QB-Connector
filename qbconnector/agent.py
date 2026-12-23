@@ -17,7 +17,7 @@ Request file:
      "lines": [{"item": "Bank Discount Receivable", "amount": "45250.50"}]}
   ]
 }
-kind: invoice, bill, bill_delete, paybill, paybill_bank, cheque, journal, deposit, transfer, item, vendor, customer, account
+kind: invoice, bill, bill_delete, bill_item, paybill, paybill_bank, cheque, journal, deposit, transfer, item, vendor, customer, account
 (same fields as the screens; see records.py). Nothing is posted until the user clicks Post.
 
 Bill payment with WHT (QuickBooks "Set Discount"):
@@ -40,6 +40,12 @@ Delete an unpaid bill (e.g. posted twice by mistake):
      "ref": "4971", "amount": "20364"}
   Not deleted if vendor, Ref No or amount differ from QuickBooks, or if any payment, discount or
   credit is applied to the bill. The result shows the deleted TxnID as quickbooks_id.
+
+Change the item on a posted bill, paid or unpaid (booked to the wrong item):
+    {"kind": "bill_item", "txn_id": "632C1-1797975400", "vendor": "Alba Traders", "ref": "6964",
+     "amount": "184000", "from_item": "Dalda Oil Cas 05Ltrs", "to_item": "Fry All Oil Tin 16Ltrs"}
+  Every line with from_item gets to_item; quantity, amount, class and payment stay the same.
+  Not changed if vendor, Ref No or amount differ from QuickBooks.
 """
 import datetime as _dt
 import json

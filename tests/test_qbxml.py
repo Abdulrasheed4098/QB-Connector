@@ -335,6 +335,48 @@ def test_bill_delete():
     print("bill_delete ok")
 
 
+
+def test_bill_item():
+    """Change the item on a paid bill; other lines kept, amount and payment untouched."""
+    from qbconnector import poster
+
+    class FakeQB:
+        def __init__(self, item="Dalda", due="186000.00", after="186000.00"):
+            self.item, self.due, self.after, self.sent = item, due, after, []
+
+        def send(self, xml):
+            self.sent.append(xml)
+            tag, due = ("BillModRs", self.after) if "BillModRq" in xml else ("BillQueryRs", self.due)
+            return (f'<?xml version="1.0" ?><QBXML><QBXMLMsgsRs><{tag} statusCode="0" statusSeverity="Info" '
+                    'statusMessage="Status OK"><BillRet><TxnID>B-9</TxnID><EditSequence>77</EditSequence>'
+                    '<VendorRef><FullName>Alba Traders</FullName></VendorRef><RefNumber>6964</RefNumber>'
+                    f'<AmountDue>{due}</AmountDue><IsPaid>true</IsPaid>'
+                    f'<ItemLineRet><TxnLineID>L-1</TxnLineID><ItemRef><FullName>{self.item}</FullName></ItemRef>'
+                    '<Desc>Oil &amp; tin</Desc><Quantity>20</Quantity><Cost>9200.00</Cost><Amount>184000.00</Amount>'
+                    '<ClassRef><FullName>Store 1</FullName></ClassRef></ItemLineRet>'
+                    '<ItemLineRet><TxnLineID>L-2</TxnLineID><ItemRef><FullName>Sugar</FullName></ItemRef>'
+                    f'<Amount>2000.00</Amount></ItemLineRet></BillRet></{tag}></QBXMLMsgsRs></QBXML>')
+
+    rec = lambda **k: check("bill_item", dict(dict(txn_id="B-9", vendor="Alba Traders", ref="6964", amount="186,000",
+                                                   from_item="Dalda", to_item="Fry All"), **k), None)
+    qb = FakeQB()
+    assert poster.post(qb, rec(), "Test") == "B-9"
+    assert ("<BillMod><TxnID>B-9</TxnID><EditSequence>77</EditSequence><ItemLineMod><TxnLineID>L-1</TxnLineID>"
+            "<ItemRef><FullName>Fry All</FullName></ItemRef><Desc>Oil &amp; tin</Desc><Quantity>20</Quantity>"
+            "<Amount>184000.00</Amount><ClassRef><FullName>Store 1</FullName></ClassRef></ItemLineMod>"
+            "<ItemLineMod><TxnLineID>L-2</TxnLineID></ItemLineMod></BillMod>") in qb.sent[-1], qb.sent[-1]
+    for fake, r, msg in [(FakeQB(), rec(vendor="X"), "not 'X'"), (FakeQB(), rec(ref="1"), "not '1'"),
+                         (FakeQB(due="1.00"), rec(), "not 186,000.00"), (FakeQB(item="Ghee"), rec(), "No line with"),
+                         (FakeQB(after="1.00"), rec(), "is now 1.00")]:
+        try:
+            poster.post(fake, r, "Test")
+            raise AssertionError("should have been refused: " + msg)
+        except qbxml.QBError as e:
+            assert msg in e.message, e.message
+        assert msg == "is now 1.00" or not any("BillModRq" in s for s in fake.sent)
+    print("bill_item ok")
+
+
 if __name__ == "__main__":
     test_schema()
     test_lists_and_checks()
@@ -342,4 +384,5 @@ if __name__ == "__main__":
     test_paybill_discount()
     test_paybill_bank()
     test_bill_delete()
+    test_bill_item()
     print("ALL OK")

@@ -1,7 +1,7 @@
 ; Inno Setup script - builds QBConnector-Setup.exe
 #define AppName "Arcadian QB Connector"
 #ifndef AppVersion
-  #define AppVersion "1.7.1"
+  #define AppVersion "1.8.0"
 #endif
 
 [Setup]
